@@ -1,0 +1,222 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up Kaufwünsche",
+        "description": "The research is done by a scheduled Claude task (template in the repository under docs/). Everything here is optional and can be changed later under “Configure”. Data of the former Pyscript version in /config/kaufwuensche/ is taken over – API token: {token}.",
+        "data": {
+          "routine": "Scheduled task (trig_… or address)",
+          "token": "API token of the task",
+          "plan": "Times of the scheduled research",
+          "link": "Address of the list"
+        },
+        "data_description": {
+          "routine": "For instant research. Part of the task address on {routinen} (…/routines/trig_…); pasting the whole address works too.",
+          "token": "For instant research, starts with sk-ant-. Open the task on {routinen} → Edit → “Trigger” + → API → Generate token. It is shown only once; can also be entered later in the card settings.",
+          "plan": "Display only, e.g. 05:37, 19:37.",
+          "link": "Dashboard address of the card, e.g. /kauf-wuensche/liste. Tapping a notification opens the wish there. Empty = notifications without link."
+        }
+      }
+    },
+    "error": {
+      "pyscript_aktiv": "The Pyscript version (pyscript/kaufwuensche.py) is still running. Please remove or rename the file and reload Pyscript first – otherwise both write to the same files.",
+      "routine_ungueltig": "This does not look like a scheduled task – the ID starts with trig_.",
+      "token_ungueltig": "The API token does not look right – it starts with sk-ant- and contains only letters, digits, - and _.",
+      "plan_ungueltig": "Please enter times like 05:37, several separated by commas.",
+      "link_ungueltig": "Please enter an address in Home Assistant starting with /, e.g. /kauf-wuensche/liste."
+    },
+    "abort": {
+      "already_configured": "Kaufwünsche is already set up.",
+      "single_instance_allowed": "Kaufwünsche is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Kaufwünsche",
+        "description": "API token: {token}. A new one replaces the current one; leave empty to keep it.",
+        "data": {
+          "routine": "Scheduled task (trig_… or address)",
+          "token": "New API token",
+          "token_entfernen": "Remove API token",
+          "plan": "Times of the scheduled research",
+          "link": "Address of the list"
+        },
+        "data_description": {
+          "routine": "Part of the task address on {routinen} (…/routines/trig_…).",
+          "token": "Starts with sk-ant- (API token of the task).",
+          "token_entfernen": "Afterwards research runs only at the scheduled times.",
+          "plan": "Display only, e.g. 05:37, 19:37.",
+          "link": "Dashboard address of the card, e.g. /kauf-wuensche/liste. Empty = notifications without link."
+        }
+      }
+    },
+    "error": {
+      "pyscript_aktiv": "The Pyscript version (pyscript/kaufwuensche.py) is still running. Please remove or rename the file and reload Pyscript first.",
+      "routine_ungueltig": "This does not look like a scheduled task – the ID starts with trig_.",
+      "token_ungueltig": "The API token does not look right – it starts with sk-ant- and contains only letters, digits, - and _.",
+      "plan_ungueltig": "Please enter times like 05:37, several separated by commas.",
+      "link_ungueltig": "Please enter an address in Home Assistant starting with /, e.g. /kauf-wuensche/liste."
+    }
+  },
+  "services": {
+    "liste": {
+      "name": "List",
+      "description": "Returns all wishes with research, settings and trash. With “For research” only the active wishes with check mode (voll, schnell, keiner) and the previous result; with IDs (instant run) only these wishes.",
+      "fields": {
+        "fuer_recherche": {
+          "name": "For research",
+          "description": "Compact list for the scheduled task."
+        },
+        "ids": {
+          "name": "IDs",
+          "description": "Only these wishes (list or comma separated) – for an instant run."
+        }
+      }
+    },
+    "speichern": {
+      "name": "Save wish",
+      "description": "Creates a wish (without id) or changes it (with id). New or changed details are researched again.",
+      "fields": {
+        "wunsch": {
+          "name": "Wish",
+          "description": "titel (required), hersteller, marke, modell, modellnummer, ean, menge, zielpreis (per piece), spaetestens (YYYY-MM-DD), alternativen (true = comparable items too), kategorie, link, notiz; id to change."
+        },
+        "von": {
+          "name": "By",
+          "description": "Who saves (display name)."
+        }
+      }
+    },
+    "aktion": {
+      "name": "Action",
+      "description": "Bought, active again, pause, research again or take over the details found.",
+      "fields": {
+        "id": {
+          "name": "ID",
+          "description": "ID of the wish."
+        },
+        "aktion": {
+          "name": "Action",
+          "description": "What should happen."
+        },
+        "preis": {
+          "name": "Price",
+          "description": "For “gekauft”: total price paid in euros."
+        },
+        "shop": {
+          "name": "Shop",
+          "description": "For “gekauft”: where it was bought."
+        },
+        "datum": {
+          "name": "Date",
+          "description": "For “gekauft”: purchase date (default today)."
+        },
+        "von": {
+          "name": "By",
+          "description": "Who (display name)."
+        }
+      }
+    },
+    "loeschen": {
+      "name": "Delete",
+      "description": "Moves a wish to the trash (restorable for 30 days).",
+      "fields": {
+        "id": {
+          "name": "ID",
+          "description": "ID of the wish."
+        },
+        "von": {
+          "name": "By",
+          "description": "Who (display name)."
+        }
+      }
+    },
+    "wiederherstellen": {
+      "name": "Restore",
+      "description": "Restores a wish from the trash.",
+      "fields": {
+        "id": {
+          "name": "ID",
+          "description": "ID of the wish."
+        }
+      }
+    },
+    "papierkorb_leeren": {
+      "name": "Empty trash",
+      "description": "Deletes all wishes in the trash permanently."
+    },
+    "einstellungen": {
+      "name": "Settings",
+      "description": "Changes the settings (ausgeschlossen, gelbe_zeigen, melden, geraete, whatsapp, whatsapp_nummer, melden_bei, region, gekaufte_behalten_tage, sofort_neue, sofort_url, sofort_token_loeschen). Values not given stay. This service does not accept the API token – it would end up in the event history.",
+      "fields": {
+        "einstellungen": {
+          "name": "Settings",
+          "description": "Settings to change."
+        }
+      }
+    },
+    "recherche_speichern": {
+      "name": "Save research",
+      "description": "Writes the research result of a wish (from the scheduled Claude task). Excluded shops (e.g. eBay) and shops rated “rot” are removed; new good offers trigger a notification.",
+      "fields": {
+        "id": {
+          "name": "ID",
+          "description": "ID of the wish."
+        },
+        "recherche": {
+          "name": "Research",
+          "description": "produkt, kategorie, referenz, zielpreis_vorschlag, empfehlung, saison, wahrscheinlichkeit, preise, angebote, ausgeblendet, quellen, zusammenfassung."
+        },
+        "modus": {
+          "name": "Mode",
+          "description": "voll or schnell (schnell keeps season and probability if missing)."
+        }
+      }
+    },
+    "lauf": {
+      "name": "Report research run",
+      "description": "The research reports when it ran and what it checked (shown in the card). Instant runs are noted separately so the “research missed” warning keeps watching the schedule.",
+      "fields": {
+        "text": {
+          "name": "Text",
+          "description": "Short summary."
+        },
+        "fehler": {
+          "name": "Error",
+          "description": "Error text if something failed."
+        },
+        "geprueft": {
+          "name": "Checked",
+          "description": "Number of wishes checked."
+        },
+        "sofort": {
+          "name": "Instant run",
+          "description": "Run started by Home Assistant instead of a scheduled run."
+        }
+      }
+    },
+    "test": {
+      "name": "Test notification",
+      "description": "Sends a test notification to the selected phones (and via WhatsApp if enabled)."
+    },
+    "schluessel_vorbereiten": {
+      "name": "Prepare token input",
+      "description": "For the card only: returns a one-time key (valid 5 minutes, usable once) the card uses to send the API token encrypted to “Save API token”."
+    },
+    "schluessel_setzen": {
+      "name": "Save API token",
+      "description": "For the card only: stores the API token of the scheduled task, transferred encrypted (Base64 of token XOR one-time key). It is kept only in /config/kaufwuensche/sofort.json (permissions 600); the response never contains it.",
+      "fields": {
+        "id": {
+          "name": "ID",
+          "description": "ID of the one-time key."
+        },
+        "wert": {
+          "name": "Encrypted token",
+          "description": "Base64 of token XOR one-time key."
+        }
+      }
+    }
+  }
+}

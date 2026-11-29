@@ -1,0 +1,131 @@
+liste:
+  fields:
+    fuer_recherche:
+      selector:
+        boolean:
+    ids:
+      example: kwm3x1y2z3abc, kwm3x1y2z4def
+      selector:
+        text:
+
+speichern:
+  fields:
+    wunsch:
+      required: true
+      example: '{"titel": "Akku-Bohrschrauber", "zielpreis": 99}'
+      selector:
+        object:
+    von:
+      selector:
+        text:
+
+aktion:
+  fields:
+    id:
+      required: true
+      selector:
+        text:
+    aktion:
+      required: true
+      selector:
+        select:
+          options:
+            - gekauft
+            - aktiv
+            - pausieren
+            - recherche
+            - ids_uebernehmen
+    preis:
+      selector:
+        number:
+          min: 0
+          max: 100000
+          step: 0.01
+          mode: box
+    shop:
+      selector:
+        text:
+    datum:
+      selector:
+        date:
+    von:
+      selector:
+        text:
+
+loeschen:
+  fields:
+    id:
+      required: true
+      selector:
+        text:
+    von:
+      selector:
+        text:
+
+wiederherstellen:
+  fields:
+    id:
+      required: true
+      selector:
+        text:
+
+papierkorb_leeren:
+
+einstellungen:
+  fields:
+    einstellungen:
+      required: true
+      example: '{"region": "Musterstadt (Aldi Süd)", "gelbe_zeigen": false}'
+      selector:
+        object:
+
+recherche_speichern:
+  fields:
+    id:
+      required: true
+      selector:
+        text:
+    recherche:
+      required: true
+      selector:
+        object:
+    modus:
+      selector:
+        select:
+          options:
+            - voll
+            - schnell
+
+lauf:
+  fields:
+    text:
+      example: 2 voll, 3 schnell geprüft; 1 neues Angebot
+      selector:
+        text:
+    fehler:
+      selector:
+        text:
+    geprueft:
+      selector:
+        number:
+          min: 0
+          max: 1000
+          mode: box
+    sofort:
+      selector:
+        boolean:
+
+test:
+
+schluessel_vorbereiten:
+
+schluessel_setzen:
+  fields:
+    id:
+      required: true
+      selector:
+        text:
+    wert:
+      required: true
+      selector:
+        text:

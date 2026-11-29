@@ -1,0 +1,1355 @@
+/* Kaufwünsche – Karte für Home Assistant (custom:kaufwuensche-karte)
+ * Liste zu kaufender Artikel mit Empfehlung, bester Kaufzeit, Preisen inkl. Versand und Shop-Einschätzung,
+ * Angebots-Wahrscheinlichkeit sowie aktuellen und sicher angekündigten Angeboten.
+ * Daten und Logik: Integration „Kaufwünsche“ (Dienste kaufwuensche.*, Sensor sensor.kaufwuensche) – sie lädt
+ * diese Karte auf allen Dashboards. Ohne die Integration nutzt die Karte die frühere Pyscript-Fassung
+ * (pyscript.kaufwuensche_*).
+ * Den API-Token der Sofort-Recherche schickt die Karte an die Integration nur verschlüsselt (Token XOR
+ * Einmalschlüssel aus kaufwuensche.schluessel_vorbereiten), damit er nicht im Ereignisverlauf landet.
+ */
+const KW_VERSION = "1.2.0";
+const KW_SENSOR = "sensor.kaufwuensche";
+const MONATE = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
+const WT = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
+const KW_ICONS = {
+  "Smart Home": "mdi:home-automation", "Elektronik & Computer": "mdi:laptop", "Haushalt & Wohnen": "mdi:sofa-outline",
+  "Werkzeug & Baumarkt": "mdi:hammer-wrench", "Garten & Pool": "mdi:flower-outline", "Auto & Mobilität": "mdi:car-outline",
+  "Kleidung & Schuhe": "mdi:tshirt-crew-outline", "Drogerie & Gesundheit": "mdi:bottle-tonic-plus-outline",
+  "Lebensmittel & Getränke": "mdi:food-apple-outline", "Medien & Software": "mdi:play-box-multiple-outline",
+  "Freizeit, Sport & Spiel": "mdi:soccer", "Büro & Schreibwaren": "mdi:pencil-outline",
+  "Aquaristik & Tierbedarf": "mdi:fish", "Sonstiges": "mdi:shopping-outline",
+};
+const KW_MELDEARTEN = [
+  ["jetzt", "„Jetzt kaufen“"], ["angebot", "Neues gutes Angebot"], ["angekuendigt", "Sicher angekündigtes Angebot"],
+  ["start", "Angebotsstart und letzter Tag"], ["zielpreis", "Zielpreis erreicht"], ["frist", "„Spätestens bis“ naht"],
+  ["lauf", "Recherche ist ausgefallen"],
+];
+const KW_FILTER = [
+  ["aktiv", "Aktiv"], ["jetzt", "Jetzt kaufen"], ["angebot", "Mit Angebot"], ["pausiert", "Pausiert"],
+  ["gekauft", "Gekauft"], ["papierkorb", "Papierkorb"],
+];
+
+const KW_TOKEN_RE = /^sk-ant-[A-Za-z0-9_\-]{20,400}$/;
+const kwB64enc = (bytes) => { let t = ""; bytes.forEach((b) => { t += String.fromCharCode(b); }); return btoa(t); };
+const kwB64dec = (str) => Uint8Array.from(atob(String(str || "")), (c) => c.charCodeAt(0));
+const kwEsc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const kwUrl = (u) => (/^https?:\/\/[^\s<>"'`\\]+$/i.test(String(u || "")) ? String(u) : "");
+const kwEurF = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
+const kwEur = (x) => (x === null || x === undefined || x === "" || isNaN(Number(x)) ? "–" : kwEurF.format(Number(x)));
+const kwIso = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+const kwHeute = () => kwIso(new Date());
+const kwTag = (iso) => {
+  if (!iso) return "";
+  const d = new Date(String(iso).slice(0, 10) + "T12:00:00");
+  if (isNaN(d)) return String(iso);
+  return WT[d.getDay()] + " " + String(d.getDate()).padStart(2, "0") + "." + String(d.getMonth() + 1).padStart(2, "0") + ".";
+};
+const kwDatum = (iso) => {
+  if (!iso) return "";
+  const t = String(iso).slice(0, 10).split("-");
+  return t.length === 3 ? t[2] + "." + t[1] + "." + t[0] : String(iso);
+};
+const kwStand = (iso) => {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d)) return String(iso);
+  const uhr = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  const h = new Date();
+  const g = new Date(h.getTime() - 86400000);
+  if (kwIso(d) === kwIso(h)) return "heute " + uhr;
+  if (kwIso(d) === kwIso(g)) return "gestern " + uhr;
+  return kwTag(kwIso(d)) + " " + uhr;
+};
+const kwArt = (a, heute) => {
+  if (a.bis && a.bis < heute) return "abgelaufen";
+  if (a.von && a.von > heute) return "angekuendigt";
+  return "aktuell";
+};
+const kwTageBis = (iso, heute) => Math.round((new Date(iso + "T12:00:00") - new Date(heute + "T12:00:00")) / 86400000);
+const kwEanOk = (e) => {
+  if (!/^(\d{8}|\d{12,14})$/.test(e)) return false;
+  const z = e.split("").map(Number);
+  let s = 0;
+  z.slice(0, -1).reverse().forEach((v, i) => { s += v * (i % 2 === 0 ? 3 : 1); });
+  return (10 - (s % 10)) % 10 === z[z.length - 1];
+};
+
+class KaufwuenscheKarte extends HTMLElement {
+  constructor() {
+    super();
+    this._daten = null;
+    this._fehler = "";
+    this._filter = "aktiv";
+    this._suche = "";
+    this._offen = new Set();
+    this._ausgeblendetOffen = new Set();
+    this._dialog = null;
+    this._version = undefined;
+    this._laedt = false;
+    this._nochmal = false;
+    this._linkId = "";
+    this._ortHandler = () => this._linkPruefen();
+  }
+
+  setConfig(config) {
+    this._config = config || {};
+  }
+
+  getCardSize() {
+    return 12;
+  }
+
+  connectedCallback() {
+    window.addEventListener("location-changed", this._ortHandler);
+    window.addEventListener("popstate", this._ortHandler);
+    if (!this.shadowRoot) this._aufbauen();
+  }
+
+  disconnectedCallback() {
+    window.removeEventListener("location-changed", this._ortHandler);
+    window.removeEventListener("popstate", this._ortHandler);
+    clearTimeout(this._laufTimer);
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this.shadowRoot) this._aufbauen();
+    const s = hass.states[KW_SENSOR];
+    const v = s ? s.attributes.version : null;
+    if (this._daten === null && !this._laedt && !this._fehler) {
+      this._version = v;
+      this._laden();
+    } else if (v !== undefined && v !== null && v !== this._version) {
+      this._version = v;
+      this._laden();
+    }
+  }
+
+  // ------------------------------------------------------------ Daten
+  // Dienste der Integration „Kaufwünsche“ (kaufwuensche.liste …) – fehlt sie, die der früheren
+  // Pyscript-Fassung (pyscript.kaufwuensche_liste …)
+  _integration() {
+    const s = this._hass && this._hass.services;
+    return !!(s && s.kaufwuensche && s.kaufwuensche.liste);
+  }
+
+  async _dienst(service, daten) {
+    const name = String(service).replace(/^kaufwuensche_/, "");
+    const [domain, dienst] = this._integration() ? ["kaufwuensche", name] : ["pyscript", "kaufwuensche_" + name];
+    const r = await this._hass.callWS({
+      type: "call_service", domain, service: dienst, service_data: daten || {}, return_response: true,
+    });
+    return r && r.response !== undefined ? r.response : r;
+  }
+
+  async _laden() {
+    if (this._laedt) { this._nochmal = true; return; }
+    this._laedt = true;
+    try {
+      const r = await this._dienst("kaufwuensche_liste", {});
+      if (!r || !r.ok) throw new Error((r && r.fehler) || "keine Antwort");
+      this._daten = r;
+      this._fehler = "";
+    } catch (err) {
+      this._fehler = "Die Kaufwünsche konnten nicht geladen werden (" + (err && err.message ? err.message : err) + "). Ist die Integration „Kaufwünsche“ eingerichtet?";
+    }
+    this._laedt = false;
+    this._linkPruefen(true);
+    this._zeichnen();
+    if (this._nochmal) { this._nochmal = false; this._laden(); }
+  }
+
+  async _ausfuehren(service, daten, erfolg) {
+    try {
+      const r = await this._dienst(service, daten);
+      if (r && r.ok === false) { this._toast(r.fehler || "Das ging nicht.", true); return null; }
+      if (r && r.hinweise && r.hinweise.length) this._toast(r.hinweise.join(" "), false, 6000);
+      else if (erfolg) this._toast(erfolg);
+      this._laden();
+      return r || {};
+    } catch (err) {
+      this._toast("Fehler: " + (err && err.message ? err.message : err), true);
+      return null;
+    }
+  }
+
+  _von() {
+    return (this._hass && this._hass.user && this._hass.user.name) || "";
+  }
+
+  _linkPruefen(nachLaden) {
+    let id = "";
+    try { id = new URLSearchParams(window.location.search).get("wunsch") || ""; } catch (e) { id = ""; }
+    if (!id || !this._daten || (id === this._linkId && !nachLaden)) return;
+    if (id === this._linkId) return;
+    const w = (this._daten.wuensche || []).find((x) => x.id === id);
+    if (!w) return;
+    this._linkId = id;
+    this._filter = w.status === "gekauft" ? "gekauft" : w.status === "pausiert" ? "pausiert" : "aktiv";
+    this._suche = "";
+    const feld = this.shadowRoot && this.shadowRoot.querySelector(".suche input");
+    if (feld) feld.value = "";
+    this._offen.add(id);
+    this._hervorheben(id);
+    this._zeichnen();
+  }
+
+  // ------------------------------------------------------------ Hilfen
+  _einst() {
+    return (this._daten && this._daten.einstellungen) || {};
+  }
+
+  _sichtbar(p) {
+    if (!p) return false;
+    if (p.sicherheit === "rot") return false;
+    if (p.sicherheit === "gelb" && this._einst().gelbe_zeigen === false) return false;
+    return true;
+  }
+
+  _bester(w, auchVergleichbare) {
+    // Günstigster Preis für genau diesen Artikel: zuerst grüne Shops, nur ohne Treffer gelbe (vorsicht).
+    const r = w.recherche || {};
+    const heute = kwHeute();
+    const gruen = [];
+    const gelb = [];
+    const rein = (p) => (p.sicherheit === "gruen" ? gruen : gelb).push(p);
+    const passt = (p) => this._sichtbar(p) && (auchVergleichbare ? p.exakt === false : p.exakt !== false);
+    (r.preise || []).forEach((p) => { if (passt(p)) rein(p); });
+    (r.angebote || []).forEach((a) => { if (passt(a) && kwArt(a, heute) === "aktuell") rein(a); });
+    const kand = gruen.length ? gruen : gelb;
+    if (!kand.length) return null;
+    const menge = w.menge || 1;
+    const summe = (x) => x.preis * menge + (x.versand || 0);
+    const b = kand.reduce((m, x) => (summe(x) < summe(m) ? x : m));
+    return Object.assign({}, b, {
+      stueck: Math.round((b.preis + (b.versand || 0) / menge) * 100) / 100,
+      summe: Math.round(summe(b) * 100) / 100,
+      vorsicht: b.sicherheit !== "gruen",
+    });
+  }
+
+  _angebote(w) {
+    const heute = kwHeute();
+    const aktuell = [];
+    const angekuendigt = [];
+    ((w.recherche || {}).angebote || []).forEach((a) => {
+      if (!this._sichtbar(a)) return;
+      const art = kwArt(a, heute);
+      if (art === "aktuell") aktuell.push(a);
+      else if (art === "angekuendigt") angekuendigt.push(a);
+    });
+    angekuendigt.sort((x, y) => (x.von || "").localeCompare(y.von || ""));
+    aktuell.sort((x, y) => x.gesamt - y.gesamt);
+    return { aktuell, angekuendigt };
+  }
+
+  _aktion(w) {
+    if (w.status === "gekauft") return "gekauft";
+    if (w.status === "pausiert") return "pausiert";
+    const e = (w.recherche || {}).empfehlung;
+    if (!w.recherche || !e) return "ausstehend";
+    return e.aktion || "unklar";
+  }
+
+  _sofort() {
+    return (this._daten && this._daten.sofort) || {};
+  }
+
+  _laeuft(w) {
+    // Sofort-Lauf gestartet und noch kein neueres Ergebnis (gilt höchstens laufzeit_min Minuten)
+    const s = w.sofort || {};
+    if (!s.gestartet || w.status !== "aktiv") return false;
+    const g = new Date(s.gestartet);
+    if (isNaN(g)) return false;
+    if (Date.now() - g.getTime() > (this._sofort().laufzeit_min || 30) * 60000) return false;
+    const st = (w.recherche || {}).stand;
+    return !st || new Date(st) < g;
+  }
+
+  _wartet(w) {
+    return w.status === "aktiv" && (this._sofort().wartend || []).includes(w.id);
+  }
+
+  _sofortText(s, knopf) {
+    if (s === "geplant") return knopf ? "Recherche startet gleich – Ergebnis in etwa 10–15 Minuten." : "Gespeichert – die Recherche startet gleich (Ergebnis in etwa 10–15 Minuten).";
+    if (s === "laeuft") return "Die Recherche läuft schon – das Ergebnis kommt in wenigen Minuten.";
+    const n = this._naechsterLauf() || "bald";
+    return knopf ? "Wird beim nächsten Durchgang (" + n + ") neu recherchiert." : "Gespeichert – die Recherche folgt " + n + ".";
+  }
+
+  _naechsterLauf() {
+    const zeiten = (this._daten && this._daten.recherche_zeiten) || [];
+    const jetzt = new Date();
+    const hm = String(jetzt.getHours()).padStart(2, "0") + ":" + String(jetzt.getMinutes()).padStart(2, "0");
+    const heute = zeiten.filter((z) => z > hm).sort();
+    if (heute.length) return "heute " + heute[0];
+    const s = zeiten.slice().sort();
+    return s.length ? "morgen " + s[0] : "";
+  }
+
+  _passtSuche(w) {
+    const q = this._suche.trim().toLowerCase();
+    if (!q) return true;
+    const r = w.recherche || {};
+    const p = r.produkt || {};
+    const text = [w.titel, w.hersteller, w.marke, w.modell, w.modellnummer, w.ean, w.notiz, w.kategorie,
+      r.kategorie, p.name].join(" ").toLowerCase();
+    return q.split(/\s+/).every((t) => text.includes(t));
+  }
+
+  _liste(filter) {
+    const d = this._daten || {};
+    if (filter === "papierkorb") return (d.papierkorb || []).filter((w) => this._passtSuche(w));
+    const alle = (d.wuensche || []).filter((w) => this._passtSuche(w));
+    const rang = { jetzt: 0, angebot: 1, ausstehend: 2, warten: 3, unklar: 4 };
+    let l;
+    if (filter === "jetzt") l = alle.filter((w) => w.status === "aktiv" && this._aktion(w) === "jetzt");
+    else if (filter === "angebot") l = alle.filter((w) => { if (w.status !== "aktiv") return false; const a = this._angebote(w); return a.aktuell.length || a.angekuendigt.length; });
+    else if (filter === "pausiert") l = alle.filter((w) => w.status === "pausiert");
+    else if (filter === "gekauft") return alle.filter((w) => w.status === "gekauft").sort((x, y) => String((y.gekauft || {}).am || "").localeCompare(String((x.gekauft || {}).am || "")));
+    else l = alle.filter((w) => w.status === "aktiv");
+    return l.sort((x, y) => {
+      const a = rang[this._aktion(x)] ?? 5;
+      const b = rang[this._aktion(y)] ?? 5;
+      if (a !== b) return a - b;
+      const bx = ((x.recherche || {}).empfehlung || {}).bis || "9";
+      const by = ((y.recherche || {}).empfehlung || {}).bis || "9";
+      if (bx !== by) return bx.localeCompare(by);
+      return String(y.erstellt || "").localeCompare(String(x.erstellt || ""));
+    });
+  }
+
+  // ------------------------------------------------------------ Aufbau
+  _aufbauen() {
+    const root = this.attachShadow({ mode: "open" });
+    root.innerHTML = `<style>${this._stil()}</style>
+      <ha-card>
+        <div class="rahmen">
+          <div class="kopf">
+            <div class="kopf-titel"><ha-icon icon="mdi:cart-heart"></ha-icon><span>Kaufwünsche</span></div>
+            <button class="rund" data-a="einstellungen" title="Einstellungen" aria-label="Einstellungen"><ha-icon icon="mdi:cog-outline"></ha-icon></button>
+          </div>
+          <div class="info"></div>
+          <div class="werkzeug">
+            <label class="suche"><ha-icon icon="mdi:magnify"></ha-icon><input type="search" placeholder="Suchen …" aria-label="Suchen" enterkeyhint="search"></label>
+            <button class="knopf haupt" data-a="neu"><ha-icon icon="mdi:plus"></ha-icon><span>Neu</span></button>
+          </div>
+          <div class="chips" role="tablist"></div>
+          <div class="liste"></div>
+        </div>
+      </ha-card>
+      <div class="huelle" hidden></div>
+      <div class="toast" hidden></div>`;
+    root.addEventListener("click", (ev) => this._klick(ev));
+    root.addEventListener("keydown", (ev) => {
+      if ((ev.key === "Enter" || ev.key === " ") && ev.target.matches && ev.target.matches('[role="button"]')) {
+        ev.preventDefault();
+        ev.target.click();
+      }
+      if (ev.key === "Escape" && this._dialog) this._dialogZu();
+    });
+    root.addEventListener("input", (ev) => this._eingabe(ev));
+    root.addEventListener("change", (ev) => this._eingabe(ev, true));
+    root.querySelector(".huelle").addEventListener("click", (ev) => { if (ev.target.classList.contains("huelle")) this._dialogZu(); });
+  }
+
+  _zeichnen() {
+    if (!this.shadowRoot) return;
+    const root = this.shadowRoot;
+    const info = root.querySelector(".info");
+    const chips = root.querySelector(".chips");
+    const liste = root.querySelector(".liste");
+    if (this._fehler) {
+      info.innerHTML = "";
+      chips.innerHTML = "";
+      liste.innerHTML = `<div class="leer fehler"><ha-icon icon="mdi:alert-circle-outline"></ha-icon><div>${kwEsc(this._fehler)}</div></div>`;
+      return;
+    }
+    if (!this._daten) {
+      liste.innerHTML = `<div class="leer">Lade …</div>`;
+      return;
+    }
+    info.innerHTML = this._infoHtml();
+    chips.innerHTML = KW_FILTER.map(([f, name]) => {
+      const n = this._liste(f).length;
+      if (f === "papierkorb" && !n && this._filter !== "papierkorb") return "";
+      if ((f === "pausiert" || f === "gekauft") && !n && this._filter !== f) return "";
+      return `<button class="chip ${this._filter === f ? "an" : ""}" role="tab" aria-selected="${this._filter === f}" data-a="filter" data-f="${f}">${name}<span class="zahl">${n}</span></button>`;
+    }).join("");
+    const l = this._liste(this._filter);
+    if (this._filter === "papierkorb") {
+      liste.innerHTML = l.length
+        ? `<div class="pk-kopf"><span>Gelöschte Wünsche bleiben 30 Tage hier.</span><button class="knopf klein warn" data-a="pk-leeren">Papierkorb leeren</button></div>` + l.map((w) => this._papierkorbHtml(w)).join("")
+        : `<div class="leer">Der Papierkorb ist leer.</div>`;
+      return;
+    }
+    if (!l.length) {
+      liste.innerHTML = this._leerHtml();
+      return;
+    }
+    liste.innerHTML = l.map((w) => this._wunschHtml(w)).join("");
+    // Solange ein Sofort-Lauf wartet oder läuft: jede Minute neu laden (Ergebnis, Ablauf nach laufzeit_min)
+    clearTimeout(this._laufTimer);
+    if ((this._daten.wuensche || []).some((w) => this._laeuft(w) || this._wartet(w))) this._laufTimer = setTimeout(() => this._laden(), 60000);
+    if (this._scrollZu) {
+      const el = liste.querySelector('.wunsch[data-id="' + CSS.escape(this._scrollZu) + '"]');
+      if (el) {
+        this._scrollZu = "";
+        setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "nearest" }), 60);
+      }
+    }
+  }
+
+  _infoHtml() {
+    const d = this._daten;
+    const aktiv = (d.wuensche || []).filter((w) => w.status === "aktiv");
+    const jetzt = aktiv.filter((w) => this._aktion(w) === "jetzt").length;
+    const mitAng = aktiv.filter((w) => { const a = this._angebote(w); return a.aktuell.length || a.angekuendigt.length; }).length;
+    const jahr = kwHeute().slice(0, 4);
+    let gespart = 0;
+    (d.wuensche || []).forEach((w) => {
+      const g = w.gekauft || {};
+      const ref = (((w.recherche || {}).referenz) || {}).mittel_12m;
+      if (w.status === "gekauft" && g.preis !== null && g.preis !== undefined && ref && String(g.am || "").slice(0, 4) === jahr) gespart += ref * (w.menge || 1) - g.preis;
+    });
+    const teile = [aktiv.length + " aktiv"];
+    if (jetzt) teile.push(`<b class="t-jetzt">${jetzt} jetzt kaufen</b>`);
+    if (mitAng) teile.push(mitAng + " mit Angebot");
+    if (gespart > 0.5) teile.push(`gespart ${jahr}: <b>${kwEur(gespart)}</b>`);
+    const lauf = d.lauf || {};
+    const so = d.sofort || {};
+    const sl = so.lauf || {};
+    let laufZeile = lauf.stand ? "Recherche " + kwStand(lauf.stand) + (lauf.text ? " – " + lauf.text : "") : "Recherche noch nicht gelaufen";
+    const n = this._naechsterLauf();
+    if (n) laufZeile += " · nächste " + n;
+    if (so.aktiv) laufZeile += " · sofort bei Bedarf";
+    let warn = "";
+    if (lauf.fehler) warn += `<div class="warnzeile"><ha-icon icon="mdi:alert-outline"></ha-icon><span>Letzte Recherche: ${kwEsc(lauf.fehler)}</span></div>`;
+    if (so.aktiv && so.fehler) warn += `<div class="warnzeile"><ha-icon icon="mdi:flash-alert-outline"></ha-icon><span>Sofort-Recherche: ${kwEsc(so.fehler)}</span></div>`;
+    if (sl.fehler && (!lauf.stand || sl.stand > lauf.stand)) warn += `<div class="warnzeile"><ha-icon icon="mdi:alert-outline"></ha-icon><span>Letzter Sofort-Lauf: ${kwEsc(sl.fehler)}</span></div>`;
+    if (d.hinweis_lauf) warn += `<div class="warnzeile"><ha-icon icon="mdi:clock-alert-outline"></ha-icon><span>${kwEsc(d.hinweis_lauf)} Die geplante Aufgabe „Kaufwünsche-Recherche“ in Claude prüfen.</span></div>`;
+    const sofortZeile = sl.stand && (!lauf.stand || sl.stand > lauf.stand) ? `<div class="info-lauf">Sofort-Lauf ${kwEsc(kwStand(sl.stand))}${sl.text ? " – " + kwEsc(String(sl.text).replace(/^Sofort-Lauf:\s*/, "")) : ""}</div>` : "";
+    return `<div class="info-zeile">${teile.join(" · ")}</div><div class="info-lauf">${kwEsc(laufZeile)}</div>${sofortZeile}${warn}`;
+  }
+
+  _leerHtml() {
+    const d = this._daten;
+    if (this._suche.trim()) return `<div class="leer">Nichts gefunden für „${kwEsc(this._suche)}“.</div>`;
+    if (this._filter === "aktiv" && !(d.wuensche || []).some((w) => w.status === "aktiv")) {
+      return `<div class="leer gross"><ha-icon icon="mdi:cart-heart"></ha-icon>
+        <div><b>Noch keine Kaufwünsche.</b><br>Trag ein, was du kaufen möchtest. Die Recherche sucht die beste Kaufzeit, sichere Shops mit Preisen inkl. Versand und aktuelle oder angekündigte Angebote – damit du nicht spontan kaufst, sondern zum richtigen Zeitpunkt.</div>
+        <button class="knopf haupt" data-a="neu"><ha-icon icon="mdi:plus"></ha-icon><span>Ersten Wunsch eintragen</span></button></div>`;
+    }
+    const namen = { jetzt: "Gerade ist nichts dabei, das du jetzt kaufen solltest.", angebot: "Zurzeit keine Angebote für deine Wünsche.", pausiert: "Keine pausierten Wünsche.", gekauft: "Noch nichts gekauft." };
+    return `<div class="leer">${namen[this._filter] || "Keine Einträge."}</div>`;
+  }
+
+  // ------------------------------------------------------------ Wunsch
+  _badge(w) {
+    const akt = this._aktion(w);
+    const e = (w.recherche || {}).empfehlung || {};
+    if (akt === "gekauft") return `<span class="badge b-gekauft"><ha-icon icon="mdi:check"></ha-icon>Gekauft${(w.gekauft || {}).am ? " " + kwDatum(w.gekauft.am) : ""}</span>`;
+    if (akt === "pausiert") return `<span class="badge b-grau"><ha-icon icon="mdi:pause"></ha-icon>Pausiert</span>`;
+    if (akt === "ausstehend" && this._laeuft(w)) return `<span class="badge b-rand b-laeuft"><ha-icon icon="mdi:progress-clock"></ha-icon>Recherche läuft</span>`;
+    if (akt === "ausstehend" && this._wartet(w)) return `<span class="badge b-rand b-laeuft"><ha-icon icon="mdi:timer-play-outline"></ha-icon>Recherche startet gleich</span>`;
+    if (akt === "ausstehend") return `<span class="badge b-rand"><ha-icon icon="mdi:timer-sand"></ha-icon>Recherche folgt</span>`;
+    if (akt === "jetzt") return `<span class="badge b-jetzt"><ha-icon icon="mdi:cart-check"></ha-icon>Jetzt kaufen</span>`;
+    if (akt === "angebot") return `<span class="badge b-angebot"><ha-icon icon="mdi:calendar-star"></ha-icon>${e.bis ? "Angebot ab " + kwTag(e.bis) : "Angebot abwarten"}</span>`;
+    if (akt === "warten") return `<span class="badge b-warten"><ha-icon icon="mdi:timer-sand"></ha-icon>${e.bis ? "Warten bis " + kwTag(e.bis) : "Warten"}</span>`;
+    return `<span class="badge b-grau"><ha-icon icon="mdi:help-circle-outline"></ha-icon>Angaben prüfen</span>`;
+  }
+
+  _wunschHtml(w) {
+    const offen = this._offen.has(w.id);
+    const r = w.recherche || null;
+    const kat = w.kategorie || (r && r.kategorie) || "";
+    const unter = [w.marke || w.hersteller, w.modell, w.modellnummer && w.modellnummer !== w.modell ? w.modellnummer : ""].filter(Boolean).join(" · ");
+    const best = this._bester(w);
+    const ang = this._angebote(w);
+    let preis = "";
+    if (w.status === "gekauft") {
+      const g = w.gekauft || {};
+      preis = `<div class="w-preis">${g.preis !== null && g.preis !== undefined ? kwEur(g.preis) : ""}${g.shop ? " bei " + kwEsc(g.shop) : ""}</div>`;
+    } else if (best) {
+      const ziel = w.zielpreis;
+      const zielTxt = ziel ? ` · Ziel ${kwEur(ziel)}${best.stueck <= ziel ? ' <span class="ok">✓</span>' : ""}` : "";
+      const vorsicht = best.vorsicht ? ' <span class="tag t-gelb">Shop mit Vorsicht</span>' : "";
+      preis = `<div class="w-preis">ab <b>${kwEur(best.stueck)}</b>${(w.menge || 1) > 1 ? "/Stk" : ""} bei ${kwEsc(best.shop)}${vorsicht}${zielTxt}</div>`;
+    } else if (r && w.alternativen && this._bester(w, true)) {
+      const v = this._bester(w, true);
+      preis = `<div class="w-preis">vergleichbar ab <b>${kwEur(v.stueck)}</b>${(w.menge || 1) > 1 ? "/Stk" : ""} bei ${kwEsc(v.shop)}${v.vorsicht ? ' <span class="tag t-gelb">Shop mit Vorsicht</span>' : ""}</div>`;
+    } else if (r && ((r.preise || []).length || (r.angebote || []).length)) {
+      preis = `<div class="w-preis dim">nur vergleichbare Artikel gefunden</div>`;
+    }
+    let hinweis = "";
+    if (w.status === "aktiv" && ang.aktuell.length && this._aktion(w) !== "jetzt") {
+      const a = ang.aktuell[0];
+      hinweis = `<span class="mini m-angebot"><ha-icon icon="mdi:tag-outline"></ha-icon>${kwEsc(a.shop)} ${kwEur(a.preis)}${a.bis ? " bis " + kwTag(a.bis) : ""}</span>`;
+    } else if (w.status === "aktiv" && ang.angekuendigt.length) {
+      const a = ang.angekuendigt[0];
+      hinweis = `<span class="mini m-ankuendigung"><ha-icon icon="mdi:calendar-clock"></ha-icon>${kwEsc(a.shop)} ab ${kwTag(a.von)}: ${kwEur(a.preis)}</span>`;
+    }
+    let neu = "";
+    if (w.status === "aktiv" && r) {
+      if (this._laeuft(w)) neu = `<span class="mini m-laeuft"><ha-icon icon="mdi:progress-clock"></ha-icon>wird gerade recherchiert</span>`;
+      else if (this._wartet(w)) neu = `<span class="mini m-laeuft"><ha-icon icon="mdi:timer-play-outline"></ha-icon>Recherche startet gleich</span>`;
+      else if (w.recherche_angefordert === "voll") neu = `<span class="mini m-grau"><ha-icon icon="mdi:refresh"></ha-icon>wird neu recherchiert</span>`;
+    }
+    return `<div class="wunsch ${offen ? "offen" : ""} ${this._hervor === w.id ? "hervor" : ""} s-${kwEsc(this._aktion(w))}" data-id="${kwEsc(w.id)}">
+      <div class="w-kopf" role="button" tabindex="0" aria-expanded="${offen}" data-a="umschalten" data-id="${kwEsc(w.id)}">
+        <div class="w-icon"><ha-icon icon="${KW_ICONS[kat] || "mdi:cart-outline"}"></ha-icon></div>
+        <div class="w-haupt">
+          <div class="w-titel">${kwEsc(w.titel)}${(w.menge || 1) > 1 ? `<span class="menge">× ${w.menge}</span>` : ""}</div>
+          ${unter ? `<div class="w-unter">${kwEsc(unter)}</div>` : ""}
+          <div class="w-zeile">${this._badge(w)}${hinweis}${neu}</div>
+          ${preis}
+        </div>
+        <ha-icon class="pfeil" icon="mdi:chevron-down"></ha-icon>
+      </div>
+      ${offen ? this._detailHtml(w) : ""}
+    </div>`;
+  }
+
+  _detailHtml(w) {
+    const r = w.recherche;
+    const teile = [];
+    if (w.status === "gekauft") teile.push(this._gekauftHtml(w));
+    const lauft = this._laeuft(w);
+    const sitzung = lauft && kwUrl((w.sofort || {}).url) ? ` <a href="${kwEsc(kwUrl(w.sofort.url))}" target="_blank" rel="noopener noreferrer">Lauf in Claude ansehen</a>` : "";
+    const wann = lauft ? `Die Recherche läuft gerade (gestartet ${kwEsc(kwStand(w.sofort.gestartet))}) – das Ergebnis erscheint in etwa 10–15 Minuten.`
+      : this._wartet(w) ? "Die Recherche startet gleich – das Ergebnis erscheint in etwa 10–15 Minuten."
+      : `Die Recherche läuft beim nächsten Durchgang (${kwEsc(this._naechsterLauf() || "bald")}).`;
+    if (!r) {
+      teile.push(`<div class="abschnitt"><div class="hinweisbox"><ha-icon icon="${lauft || this._wartet(w) ? "mdi:progress-clock" : "mdi:timer-sand"}"></ha-icon><div>${wann} Danach stehen hier die beste Kaufzeit, Preise mit Shop-Einschätzung, die Angebots-Wahrscheinlichkeit und alle Angebote.${sitzung}</div></div></div>`);
+    } else {
+      if (lauft || this._wartet(w)) teile.push(`<div class="abschnitt"><div class="hinweisbox blau"><ha-icon icon="mdi:progress-clock"></ha-icon><div>${wann.replace("Die Recherche", "Die neue Recherche")} Bis dahin siehst du den letzten Stand.${sitzung}</div></div></div>`);
+      if (w.status !== "gekauft") teile.push(this._empfehlungHtml(w));
+      teile.push(this._saisonHtml(w));
+      teile.push(this._preiseHtml(w));
+      teile.push(this._wahrscheinlichkeitHtml(w));
+      teile.push(this._angeboteHtml(w));
+      teile.push(this._verlaufHtml(w));
+    }
+    teile.push(this._artikelHtml(w));
+    if (r && r.quellen && r.quellen.length) {
+      teile.push(`<div class="abschnitt"><h4><ha-icon icon="mdi:link-variant"></ha-icon>Quellen</h4><div class="quellen">${r.quellen.map((q) => kwUrl(q.url) ? `<a href="${kwEsc(kwUrl(q.url))}" target="_blank" rel="noopener noreferrer">${kwEsc(q.titel || q.url)}</a>` : "").join("")}</div></div>`);
+    }
+    teile.push(this._aktionenHtml(w));
+    return `<div class="w-detail">${teile.join("")}</div>`;
+  }
+
+  _empfehlungHtml(w) {
+    const r = w.recherche || {};
+    const e = r.empfehlung || {};
+    const akt = this._aktion(w);
+    const ref = r.referenz || {};
+    const refTeile = [];
+    if (ref.uvp) refTeile.push("UVP " + kwEur(ref.uvp));
+    if (ref.mittel_12m) refTeile.push("Ø 12 Monate " + kwEur(ref.mittel_12m));
+    if (ref.tief_12m) refTeile.push("Tiefstpreis " + kwEur(ref.tief_12m) + (ref.tief_datum ? " (" + kwDatum(ref.tief_datum) + ")" : ""));
+    const ziel = [];
+    if (w.zielpreis) ziel.push("Dein Zielpreis " + kwEur(w.zielpreis) + ((w.menge || 1) > 1 ? "/Stk" : ""));
+    if (r.zielpreis_vorschlag && r.zielpreis_vorschlag !== w.zielpreis) ziel.push("Vorschlag " + kwEur(r.zielpreis_vorschlag));
+    if (w.spaetestens) ziel.push("spätestens " + kwTag(w.spaetestens) + (kwTageBis(w.spaetestens, kwHeute()) < 0 ? " (vorbei)" : ""));
+    const stand = r.stand ? "Stand " + kwStand(r.stand) + (r.modus === "schnell" ? " (Preise und Angebote geprüft" + (r.voll_stand ? ", volle Recherche " + kwStand(r.voll_stand) : "") + ")" : "") : "";
+    const titel = e.titel || { jetzt: "Jetzt kaufen", angebot: "Angebot abwarten", warten: "Warten", unklar: "Angaben prüfen" }[akt] || "";
+    return `<div class="abschnitt"><div class="empf e-${kwEsc(akt)}">
+      <div class="empf-kopf"><b>${kwEsc(titel)}</b></div>
+      ${e.text ? `<div class="empf-text">${kwEsc(e.text).replace(/\n/g, "<br>")}</div>` : (r.zusammenfassung ? `<div class="empf-text">${kwEsc(r.zusammenfassung)}</div>` : "")}
+      ${refTeile.length ? `<div class="klein-zeile">${refTeile.join(" · ")}</div>` : ""}
+      ${ziel.length ? `<div class="klein-zeile">${ziel.join(" · ")}</div>` : ""}
+      ${stand ? `<div class="klein-zeile dim">${kwEsc(stand)}</div>` : ""}
+    </div></div>`;
+  }
+
+  _saisonHtml(w) {
+    const s = (w.recherche || {}).saison;
+    if (!s) return "";
+    const idx = s.index;
+    const beste = s.beste_monate || [];
+    const mon = new Date().getMonth();
+    let streifen = "";
+    if (idx && idx.length === 12) {
+      streifen = `<div class="streifen">${idx.map((v, i) => {
+        const diff = Math.round(v - 100);
+        let k = "s0";
+        if (diff <= -8) k = "s-2"; else if (diff <= -3) k = "s-1"; else if (diff >= 8) k = "s2"; else if (diff >= 3) k = "s1";
+        return `<div class="zelle ${k} ${beste.includes(i + 1) ? "beste" : ""} ${i === mon ? "jetzt" : ""}" title="${MONATE[i]}: ${diff > 0 ? "+" : ""}${diff} % zum Jahresmittel">
+          <span class="m">${MONATE[i]}</span><span class="v">${diff > 0 ? "+" : diff < 0 ? "−" : "±"}${Math.abs(diff)}</span></div>`;
+      }).join("")}</div><div class="legende"><span><i class="lg s-2"></i>günstiger</span><span><i class="lg s0"></i>Ø</span><span><i class="lg s2"></i>teurer</span><span>Werte: % zum Jahresmittel · Rahmen = beste Monate</span></div>`;
+    }
+    const besteTxt = beste.length ? "Am günstigsten: " + beste.map((m) => MONATE[m - 1]).join(", ") : "";
+    return `<div class="abschnitt"><h4><ha-icon icon="mdi:calendar-month-outline"></ha-icon>Beste Kaufzeit im Jahr</h4>
+      ${besteTxt ? `<div class="hervorzeile">${kwEsc(besteTxt)}</div>` : ""}
+      ${streifen}
+      ${s.text ? `<div class="text">${kwEsc(s.text).replace(/\n/g, "<br>")}</div>` : ""}
+      ${s.basis ? `<div class="basis">Grundlage: ${kwEsc(s.basis)}</div>` : ""}</div>`;
+  }
+
+  _sicherheitHtml(p) {
+    const s = p.sicherheit || "gelb";
+    const t = s === "gruen" ? "Sicherer Shop" : "Vorsicht";
+    return `<span class="ampel a-${s}" title="${kwEsc(t + (p.grund ? ": " + p.grund : ""))}"></span>`;
+  }
+
+  _preiseHtml(w) {
+    const r = w.recherche || {};
+    const menge = w.menge || 1;
+    const preise = (r.preise || []).filter((p) => this._sichtbar(p)).slice().sort((x, y) =>
+      ((x.exakt === false) - (y.exakt === false)) || ((x.sicherheit !== "gruen") - (y.sicherheit !== "gruen")) ||
+      ((x.preis * menge + (x.versand || 0)) - (y.preis * menge + (y.versand || 0))));
+    const gelbAus = this._einst().gelbe_zeigen === false ? (r.preise || []).filter((p) => p.sicherheit === "gelb").length : 0;
+    const zeilen = preise.map((p) => {
+      const url = kwUrl(p.url);
+      const name = url ? `<a href="${kwEsc(url)}" target="_blank" rel="noopener noreferrer">${kwEsc(p.shop)}</a>` : kwEsc(p.shop);
+      const versand = p.versand_unbekannt ? "Versand unbekannt" : p.versand ? "+ " + kwEur(p.versand) + " Versand" : "versandkostenfrei";
+      const extra = [];
+      if (p.exakt === false) extra.push('<span class="tag">vergleichbar</span>');
+      if (p.sicherheit === "gelb") extra.push(`<span class="tag t-gelb">${kwEsc(p.grund || "Vorsicht")}</span>`);
+      if (p.lieferbar) extra.push(`<span class="dim">${kwEsc(p.lieferbar)}</span>`);
+      if (p.hinweis) extra.push(`<span class="dim">${kwEsc(p.hinweis)}</span>`);
+      return `<div class="preis-zeile">
+        <div class="pz-shop">${this._sicherheitHtml(p)}<div><div class="pz-name">${name}</div>${extra.length ? `<div class="pz-extra">${extra.join(" ")}</div>` : ""}</div></div>
+        <div class="pz-preis"><b>${kwEur(menge > 1 ? p.preis * menge + (p.versand || 0) : p.gesamt)}</b><div class="dim">${menge > 1 ? kwEur(p.preis) + "/Stk · " : ""}${versand}</div></div>
+      </div>`;
+    }).join("");
+    const ausg = r.ausgeblendet || [];
+    const offen = this._ausgeblendetOffen.has(w.id);
+    let fuss = "";
+    if (ausg.length) {
+      fuss += `<button class="link-knopf" data-a="ausgeblendet" data-id="${kwEsc(w.id)}"><ha-icon icon="mdi:shield-alert-outline"></ha-icon>${ausg.length} unsichere${ausg.length === 1 ? "r Shop" : " Shops"} ausgeblendet<ha-icon icon="${offen ? "mdi:chevron-up" : "mdi:chevron-down"}"></ha-icon></button>`;
+      if (offen) fuss += `<ul class="ausg">${ausg.map((a) => `<li><b>${kwEsc(a.shop)}</b>: ${kwEsc(a.grund)}</li>`).join("")}</ul>`;
+    }
+    if (gelbAus) fuss += `<div class="basis">${gelbAus} Angebot${gelbAus === 1 ? "" : "e"} mit gelber Einschätzung ausgeblendet (Einstellungen).</div>`;
+    const stand = r.preise_stand ? `<div class="basis">Preise geprüft ${kwEsc(kwStand(r.preise_stand))}${menge > 1 ? " · Summen für " + menge + " Stück" : ""} · Ampel: <span class="ampel a-gruen"></span> sicher <span class="ampel a-gelb"></span> mit Vorsicht</div>` : "";
+    return `<div class="abschnitt"><h4><ha-icon icon="mdi:storefront-outline"></ha-icon>Preise und Anbieter</h4>
+      ${zeilen || `<div class="text dim">Keine Preise bei sicheren Shops gefunden.</div>`}
+      ${stand}${fuss}</div>`;
+  }
+
+  _wahrscheinlichkeitHtml(w) {
+    const p = (w.recherche || {}).wahrscheinlichkeit;
+    if (!p) return "";
+    const mon = new Date().getMonth();
+    let balken = "";
+    if (p.monate && p.monate.length === 12) {
+      balken = `<div class="balken">${p.monate.map((v, i) => `<div class="bk ${i === mon ? "jetzt" : ""}" title="${MONATE[i]}: ${v} %">
+        <div class="bk-saeule"><div class="bk-fuell" style="height:${Math.max(2, Math.min(100, v))}%"></div></div>
+        <span class="bk-wert">${v}</span><span class="bk-m">${MONATE[i].slice(0, 1)}</span></div>`).join("")}</div>
+        <div class="legende"><span>Wahrscheinlichkeit eines guten Angebots je Monat in %</span></div>`;
+    }
+    const zahlen = [];
+    if (p.tage_30 !== null && p.tage_30 !== undefined) zahlen.push(`<div class="kennzahl"><b>${p.tage_30} %</b><span>in 30 Tagen</span></div>`);
+    if (p.tage_90 !== null && p.tage_90 !== undefined) zahlen.push(`<div class="kennzahl"><b>${p.tage_90} %</b><span>in 90 Tagen</span></div>`);
+    if (p.rabatt) zahlen.push(`<div class="kennzahl"><b>${kwEsc(p.rabatt)}</b><span>typischer Rabatt</span></div>`);
+    return `<div class="abschnitt"><h4><ha-icon icon="mdi:chart-bell-curve-cumulative"></ha-icon>Angebots-Wahrscheinlichkeit</h4>
+      ${zahlen.length ? `<div class="kennzahlen">${zahlen.join("")}</div>` : ""}
+      ${p.anlaesse && p.anlaesse.length ? `<div class="anlaesse">${p.anlaesse.map((a) => `<span class="tag">${kwEsc(a)}</span>`).join("")}</div>` : ""}
+      ${balken}
+      ${p.text ? `<div class="text">${kwEsc(p.text).replace(/\n/g, "<br>")}</div>` : ""}
+      ${p.basis ? `<div class="basis">Grundlage: ${kwEsc(p.basis)}</div>` : ""}</div>`;
+  }
+
+  _angebotKarte(a, art) {
+    const url = kwUrl(a.url);
+    const tags = [];
+    if (a.exakt === false) tags.push('<span class="tag">vergleichbar</span>');
+    else tags.push('<span class="tag t-gruen">genau dieser Artikel</span>');
+    if (a.gut) tags.push('<span class="tag t-gut">gutes Angebot</span>');
+    if (a.sicherheit === "gelb") tags.push(`<span class="tag t-gelb">${kwEsc(a.grund || "Vorsicht")}</span>`);
+    let zeit = "";
+    if (art === "angekuendigt") zeit = "ab " + kwTag(a.von) + (a.bis ? " bis " + kwTag(a.bis) : "");
+    else if (a.bis) zeit = "bis " + kwTag(a.bis);
+    else if (a.von) zeit = "seit " + kwTag(a.von);
+    return `<div class="angebot ${art}">
+      <div class="ang-kopf">${this._sicherheitHtml(a)}<b>${kwEsc(a.shop)}</b>${zeit ? `<span class="ang-zeit">${kwEsc(zeit)}</span>` : ""}</div>
+      ${a.titel ? `<div class="ang-titel">${kwEsc(a.titel)}</div>` : ""}
+      <div class="ang-preis"><b>${kwEur(a.preis)}</b>${a.versand_unbekannt ? '<span class="dim"> + Versand unbekannt</span>' : a.versand ? `<span class="dim"> + ${kwEur(a.versand)} Versand</span>` : ""}</div>
+      <div class="ang-tags">${tags.join(" ")}</div>
+      ${a.hinweis || (a.gut && a.grund && a.sicherheit !== "gelb") ? `<div class="dim">${kwEsc([a.hinweis, a.sicherheit !== "gelb" ? a.grund : ""].filter(Boolean).join(" · "))}</div>` : ""}
+      ${url ? `<a class="ang-link" href="${kwEsc(url)}" target="_blank" rel="noopener noreferrer">Zum Angebot<ha-icon icon="mdi:open-in-new"></ha-icon></a>` : ""}
+    </div>`;
+  }
+
+  _angeboteHtml(w) {
+    const a = this._angebote(w);
+    const teile = [];
+    if (a.aktuell.length) teile.push(`<div class="unterkopf">Jetzt</div><div class="angebote">${a.aktuell.map((x) => this._angebotKarte(x, "aktuell")).join("")}</div>`);
+    if (a.angekuendigt.length) teile.push(`<div class="unterkopf">Sicher angekündigt</div><div class="angebote">${a.angekuendigt.map((x) => this._angebotKarte(x, "angekuendigt")).join("")}</div>`);
+    return `<div class="abschnitt"><h4><ha-icon icon="mdi:tag-multiple-outline"></ha-icon>Angebote</h4>
+      ${teile.length ? teile.join("") : `<div class="text dim">Zurzeit keine laufenden oder sicher angekündigten Angebote.</div>`}</div>`;
+  }
+
+  _verlaufHtml(w) {
+    const v = (w.verlauf || []).filter((x) => typeof x.p === "number");
+    if (v.length < 2) return "";
+    const pr = v.map((x) => x.p);
+    const min = Math.min(...pr);
+    const max = Math.max(...pr);
+    const spanne = max - min || 1;
+    const B = 300;
+    const H = 60;
+    const punkte = v.map((x, i) => [(i / (v.length - 1)) * B, H - 6 - ((x.p - min) / spanne) * (H - 12)]);
+    const pfad = punkte.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
+    const letzt = punkte[punkte.length - 1];
+    return `<div class="abschnitt"><h4><ha-icon icon="mdi:chart-line"></ha-icon>Eigener Preisverlauf</h4>
+      <svg class="verlauf" viewBox="0 0 ${B} ${H}" preserveAspectRatio="none" aria-label="Preisverlauf"><path d="${pfad}" fill="none" stroke="var(--primary-color)" stroke-width="2" vector-effect="non-scaling-stroke"/><circle cx="${letzt[0]}" cy="${letzt[1]}" r="3" fill="var(--primary-color)"/></svg>
+      <div class="verlauf-achse"><span>${kwDatum(v[0].d)}</span><span>tief ${kwEur(min)} · hoch ${kwEur(max)}</span><span>${kwDatum(v[v.length - 1].d)}</span></div>
+      <div class="basis">Günstigster sicherer Preis je Recherche-Tag (pro Stück).</div></div>`;
+  }
+
+  _artikelHtml(w) {
+    const p = ((w.recherche || {}).produkt) || {};
+    const felder = [["Hersteller", "hersteller"], ["Marke", "marke"], ["Modellname", "modell"], ["Modellnummer", "modellnummer"], ["EAN", "ean"]];
+    let vorschlag = false;
+    const zeilen = felder.map(([name, k]) => {
+      const eigen = w[k] || "";
+      const vor = p[k] || "";
+      if (!eigen && !vor) return "";
+      let wert = kwEsc(eigen);
+      if (!eigen && vor) { wert = `<span class="vorschlag">${kwEsc(vor)}</span>`; vorschlag = true; }
+      else if (vor && vor !== eigen && k === "ean") wert += ` <span class="dim">(gefunden: ${kwEsc(vor)})</span>`;
+      if (k === "ean" && eigen && w.ean_auto) wert += ` <span class="dim">(automatisch ermittelt)</span>`;
+      return `<div class="feld"><span>${name}</span><span>${wert}</span></div>`;
+    }).join("");
+    const mehr = [];
+    mehr.push(`<div class="feld"><span>Stückzahl</span><span>${w.menge || 1}</span></div>`);
+    if (w.zielpreis) mehr.push(`<div class="feld"><span>Zielpreis</span><span>${kwEur(w.zielpreis)}/Stk</span></div>`);
+    if (w.spaetestens) mehr.push(`<div class="feld"><span>Spätestens</span><span>${kwDatum(w.spaetestens)}</span></div>`);
+    const kat = w.kategorie || (w.recherche || {}).kategorie;
+    if (kat) mehr.push(`<div class="feld"><span>Warengruppe</span><span>${kwEsc(kat)}</span></div>`);
+    mehr.push(`<div class="feld"><span>Vergleichbare</span><span>${w.alternativen ? "werden auch gezeigt" : "nur genau dieses Modell"}</span></div>`);
+    if (kwUrl(w.link)) mehr.push(`<div class="feld"><span>Link</span><span><a href="${kwEsc(kwUrl(w.link))}" target="_blank" rel="noopener noreferrer">${kwEsc(new URL(w.link).hostname)}</a></span></div>`);
+    if (w.notiz) mehr.push(`<div class="feld"><span>Notiz</span><span>${kwEsc(w.notiz).replace(/\n/g, "<br>")}</span></div>`);
+    if (w.erstellt) mehr.push(`<div class="feld"><span>Eingetragen</span><span>${kwDatum(w.erstellt)}${w.erstellt_von ? " von " + kwEsc(w.erstellt_von) : ""}</span></div>`);
+    const name = p.name ? `<div class="hervorzeile">${kwEsc(p.name)}</div>` : "";
+    const unsicher = p.name && p.sicher === false ? `<div class="hinweisbox gelb"><ha-icon icon="mdi:help-circle-outline"></ha-icon><div>Artikel nicht eindeutig erkannt${p.hinweis ? ": " + kwEsc(p.hinweis) : ""}. Mit EAN oder Modellnummer wird die Suche genauer.</div></div>` : (p.hinweis ? `<div class="basis">${kwEsc(p.hinweis)}</div>` : "");
+    return `<div class="abschnitt"><h4><ha-icon icon="mdi:barcode"></ha-icon>Artikel</h4>${name}${unsicher}
+      <div class="felder">${zeilen}${mehr.join("")}</div>
+      ${vorschlag && w.status !== "gekauft" ? `<button class="knopf klein" data-a="ids" data-id="${kwEsc(w.id)}"><ha-icon icon="mdi:content-copy"></ha-icon><span>Gefundene Angaben übernehmen</span></button>` : ""}</div>`;
+  }
+
+  _gekauftHtml(w) {
+    const g = w.gekauft || {};
+    const ref = (((w.recherche || {}).referenz) || {}).mittel_12m;
+    let spar = "";
+    if (g.preis !== null && g.preis !== undefined && ref) {
+      const d = ref * (w.menge || 1) - g.preis;
+      spar = d > 0.5 ? `<div class="klein-zeile ok">gespart ca. ${kwEur(d)} gegenüber dem Durchschnittspreis</div>` : d < -0.5 ? `<div class="klein-zeile dim">${kwEur(-d)} über dem Durchschnittspreis</div>` : "";
+    }
+    return `<div class="abschnitt"><div class="empf e-gekauft"><div class="empf-kopf">${this._badge(w)}<b>${g.preis !== null && g.preis !== undefined ? kwEur(g.preis) : ""}${g.shop ? " bei " + kwEsc(g.shop) : ""}</b></div>${spar}</div></div>`;
+  }
+
+  _aktionenHtml(w) {
+    const id = kwEsc(w.id);
+    const k = [];
+    if (w.status === "gekauft") {
+      k.push(`<button class="knopf" data-a="fortsetzen" data-id="${id}"><ha-icon icon="mdi:cart-arrow-up"></ha-icon><span>Wieder auf die Liste</span></button>`);
+    } else {
+      k.push(`<button class="knopf" data-a="bearbeiten" data-id="${id}"><ha-icon icon="mdi:pencil-outline"></ha-icon><span>Bearbeiten</span></button>`);
+      if (w.status === "aktiv") k.push(`<button class="knopf" data-a="recherche" data-id="${id}"><ha-icon icon="mdi:refresh"></ha-icon><span>Neu recherchieren</span></button>`);
+      k.push(`<button class="knopf gruen" data-a="gekauft" data-id="${id}"><ha-icon icon="mdi:check"></ha-icon><span>Gekauft</span></button>`);
+      k.push(w.status === "pausiert"
+        ? `<button class="knopf" data-a="fortsetzen" data-id="${id}"><ha-icon icon="mdi:play"></ha-icon><span>Fortsetzen</span></button>`
+        : `<button class="knopf" data-a="pausieren" data-id="${id}"><ha-icon icon="mdi:pause"></ha-icon><span>Pausieren</span></button>`);
+    }
+    k.push(`<button class="knopf warn" data-a="loeschen" data-id="${id}"><ha-icon icon="mdi:delete-outline"></ha-icon><span>Löschen</span></button>`);
+    return `<div class="aktionen">${k.join("")}</div>`;
+  }
+
+  _papierkorbHtml(w) {
+    return `<div class="wunsch pk"><div class="w-kopf statisch"><div class="w-icon"><ha-icon icon="mdi:delete-outline"></ha-icon></div>
+      <div class="w-haupt"><div class="w-titel">${kwEsc(w.titel)}</div><div class="w-unter">gelöscht ${kwEsc(kwStand(w.geloescht))}${w.geloescht_von ? " von " + kwEsc(w.geloescht_von) : ""}</div></div>
+      <button class="knopf klein" data-a="wiederherstellen" data-id="${kwEsc(w.id)}"><ha-icon icon="mdi:restore"></ha-icon><span>Zurückholen</span></button></div></div>`;
+  }
+
+  // ------------------------------------------------------------ Ereignisse
+  _finden(id) {
+    return ((this._daten && this._daten.wuensche) || []).find((w) => w.id === id);
+  }
+
+  _klick(ev) {
+    const el = ev.target.closest ? ev.target.closest("[data-a]") : null;
+    if (!el) return;
+    const a = el.dataset.a;
+    const id = el.dataset.id;
+    const w = id ? this._finden(id) : null;
+    switch (a) {
+      case "umschalten":
+        if (this._offen.has(id)) this._offen.delete(id); else this._offen.add(id);
+        this._zeichnen();
+        break;
+      case "filter":
+        this._filter = el.dataset.f;
+        this._zeichnen();
+        break;
+      case "ausgeblendet":
+        if (this._ausgeblendetOffen.has(id)) this._ausgeblendetOffen.delete(id); else this._ausgeblendetOffen.add(id);
+        this._zeichnen();
+        break;
+      case "neu":
+        this._formular(null);
+        break;
+      case "bearbeiten":
+        if (w) this._formular(w);
+        break;
+      case "form-speichern":
+        this._formSpeichern();
+        break;
+      case "abbrechen":
+        this._dialogZu();
+        break;
+      case "recherche":
+        this._recherche(id);
+        break;
+      case "token-loeschen":
+        this._tokenLoeschen();
+        break;
+      case "pausieren":
+        this._ausfuehren("kaufwuensche_aktion", { id, aktion: "pausieren", von: this._von() }, "Pausiert – wird nicht mehr recherchiert.");
+        break;
+      case "fortsetzen":
+        this._ausfuehren("kaufwuensche_aktion", { id, aktion: "aktiv", von: this._von() }, "Wieder aktiv.");
+        break;
+      case "ids":
+        this._ausfuehren("kaufwuensche_aktion", { id, aktion: "ids_uebernehmen", von: this._von() }, "Angaben übernommen.");
+        break;
+      case "gekauft":
+        if (w) this._gekauftDialog(w);
+        break;
+      case "gekauft-speichern":
+        this._gekauftSpeichern();
+        break;
+      case "loeschen":
+        if (w) this._loeschenDialog(w);
+        break;
+      case "loeschen-ok":
+        this._dialogZu();
+        this._offen.delete(id);
+        this._ausfuehren("kaufwuensche_loeschen", { id, von: this._von() }, "In den Papierkorb gelegt.");
+        break;
+      case "wiederherstellen":
+        this._ausfuehren("kaufwuensche_wiederherstellen", { id }, "Zurückgeholt.");
+        break;
+      case "pk-leeren":
+        this._ausfuehren("kaufwuensche_papierkorb_leeren", {}, "Papierkorb geleert.");
+        break;
+      case "einstellungen":
+        this._einstellungenDialog();
+        break;
+      case "einst-speichern":
+        this._einstellungenSpeichern();
+        break;
+      case "test":
+        this._testMeldung();
+        break;
+      default:
+        break;
+    }
+  }
+
+  _eingabe(ev, change) {
+    const t = ev.target;
+    if (t.matches && t.matches(".suche input")) {
+      if (change) return;
+      this._suche = t.value;
+      clearTimeout(this._sucheTimer);
+      this._sucheTimer = setTimeout(() => this._zeichnen(), 120);
+      return;
+    }
+    if (!this._dialog || this._dialog.art !== "form") return;
+    const f = this.shadowRoot.querySelector(".huelle form");
+    if (!f) return;
+    const name = t.name;
+    if (name === "alternativen") this._dialog.altBeruehrt = true;
+    if (["modell", "modellnummer", "ean"].includes(name) && !this._dialog.altBeruehrt && !this._dialog.wunsch) {
+      f.alternativen.checked = !(f.modell.value.trim() || f.modellnummer.value.trim() || f.ean.value.trim());
+    }
+    if (name === "ean") {
+      const e = t.value.replace(/\D/g, "");
+      const hilfe = this.shadowRoot.querySelector(".hilfe-ean");
+      if (hilfe) {
+        const falsch = e && !kwEanOk(e);
+        hilfe.classList.toggle("fehlerhilfe", !!falsch);
+        hilfe.textContent = falsch ? "Diese EAN stimmt nicht (Prüfziffer) – bitte prüfen." : this._eanHilfe(false);
+      }
+    }
+  }
+
+  async _recherche(id) {
+    const r = await this._ausfuehren("kaufwuensche_aktion", { id, aktion: "recherche", von: this._von() });
+    if (r) this._toast(this._sofortText(r.sofort, true), false, 5000);
+  }
+
+  async _tokenLoeschen() {
+    const r = await this._ausfuehren("kaufwuensche_einstellungen", { einstellungen: { sofort_token_loeschen: true } }, "Token entfernt – Sofort-Recherche ist aus.");
+    if (r) this._dialogZu();
+  }
+
+  // ------------------------------------------------------------ Dialoge
+  _dialogAuf(art, html, extra) {
+    this._dialog = Object.assign({ art }, extra || {});
+    const h = this.shadowRoot.querySelector(".huelle");
+    h.innerHTML = `<div class="dialog" role="dialog" aria-modal="true">${html}</div>`;
+    h.hidden = false;
+    const erstes = h.querySelector("input:not([type=checkbox]), select, textarea");
+    if (erstes && window.matchMedia("(pointer: fine)").matches) setTimeout(() => erstes.focus(), 50);
+  }
+
+  _dialogZu() {
+    this._dialog = null;
+    const h = this.shadowRoot.querySelector(".huelle");
+    h.hidden = true;
+    h.innerHTML = "";
+  }
+
+  _formular(w) {
+    const x = w || { menge: 1, alternativen: true };
+    const gruppen = (this._daten && this._daten.warengruppen) || Object.keys(KW_ICONS);
+    const f = (name, label, wert, attr, hilfe, klasse) => `<label class="f ${klasse || ""}"><span>${label}</span><input name="${name}" value="${kwEsc(wert ?? "")}" ${attr || ""}>${hilfe ? `<small class="${name === "ean" ? "hilfe-ean" : ""}">${hilfe}</small>` : ""}</label>`;
+    this._dialogAuf("form", `<form onsubmit="return false" novalidate>
+      <h3>${w ? "Kaufwunsch bearbeiten" : "Neuer Kaufwunsch"}</h3>
+      ${f("titel", "Bezeichnung *", x.titel, 'required maxlength="120" placeholder="z. B. Akku-Bohrschrauber" autocomplete="off"')}
+      <div class="zwei">${f("hersteller", "Hersteller", x.hersteller, 'maxlength="80" autocomplete="off"')}${f("marke", "Marke", x.marke, 'maxlength="80" autocomplete="off"')}</div>
+      <div class="zwei">${f("modell", "Modellname", x.modell, 'maxlength="120" autocomplete="off"')}${f("modellnummer", "Modellnummer (Hersteller)", x.modellnummer, 'maxlength="80" autocomplete="off"')}</div>
+      ${f("ean", "EAN / GTIN", x.ean, 'inputmode="numeric" maxlength="20" autocomplete="off"', this._eanHilfe(!!(w && w.ean_auto && w.ean)))}
+      <div class="zwei">${f("menge", "Stückzahl", x.menge || 1, 'type="number" min="1" max="9999" step="1" inputmode="numeric"')}${f("zielpreis", "Zielpreis pro Stück (€)", x.zielpreis ?? "", 'type="number" min="0" step="0.01" inputmode="decimal" placeholder="optional"', "Ab diesem Preis kommt eine Meldung. Leer = es wird einer vorgeschlagen.")}</div>
+      <div class="zwei">${f("spaetestens", "Spätestens bis", x.spaetestens || "", 'type="date"', "Optional – dann wird nicht länger gewartet.")}
+        <label class="f"><span>Warengruppe</span><select name="kategorie"><option value="">automatisch</option>${gruppen.map((g) => `<option ${x.kategorie === g ? "selected" : ""}>${kwEsc(g)}</option>`).join("")}</select></label></div>
+      <label class="check"><input type="checkbox" name="alternativen" ${x.alternativen ? "checked" : ""}><span>Auch vergleichbare Artikel zeigen <small>(z. B. Eigenmarken von Aldi oder Lidl)</small></span></label>
+      ${f("link", "Link zum Produkt", x.link, 'type="url" maxlength="800" placeholder="optional" autocomplete="off"')}
+      <label class="f"><span>Notiz</span><textarea name="notiz" rows="2" maxlength="1000">${kwEsc(x.notiz || "")}</textarea></label>
+      <div class="fehlertext" hidden></div>
+      <div class="dialog-knoepfe"><button type="button" class="knopf" data-a="abbrechen">Abbrechen</button><button type="button" class="knopf haupt" data-a="form-speichern"><ha-icon icon="mdi:content-save-outline"></ha-icon><span>Speichern</span></button></div>
+    </form>`, { wunsch: w ? w.id : null, altBeruehrt: !!w });
+  }
+
+  _eanHilfe(auto) {
+    return auto
+      ? "Automatisch ermittelt – bei Bedarf ändern. Ändert sich das Modell, wird sie neu gesucht."
+      : "13 Ziffern unter dem Strichcode. Leer lassen geht auch – die Recherche trägt sie ein, wenn sie eindeutig ist.";
+  }
+
+  async _formSpeichern() {
+    const f = this.shadowRoot.querySelector(".huelle form");
+    if (!f) return;
+    const fehler = f.querySelector(".fehlertext");
+    const titel = f.titel.value.trim();
+    if (!titel) {
+      fehler.textContent = "Bitte eine Bezeichnung eingeben.";
+      fehler.hidden = false;
+      f.titel.focus();
+      return;
+    }
+    const link = f.link.value.trim();
+    if (link && !kwUrl(link)) {
+      fehler.textContent = "Der Link muss mit http:// oder https:// beginnen.";
+      fehler.hidden = false;
+      f.link.focus();
+      return;
+    }
+    const wunsch = {
+      titel, hersteller: f.hersteller.value, marke: f.marke.value, modell: f.modell.value, modellnummer: f.modellnummer.value,
+      ean: f.ean.value, menge: f.menge.value || 1, zielpreis: f.zielpreis.value === "" ? null : f.zielpreis.value,
+      spaetestens: f.spaetestens.value || null, kategorie: f.kategorie.value, alternativen: f.alternativen.checked,
+      link, notiz: f.notiz.value,
+    };
+    if (this._dialog.wunsch) wunsch.id = this._dialog.wunsch;
+    const knopf = f.querySelector('[data-a="form-speichern"]');
+    knopf.disabled = true;
+    const neu = !wunsch.id;
+    const r = await this._ausfuehren("kaufwuensche_speichern", { wunsch, von: this._von() });
+    knopf.disabled = false;
+    if (r) {
+      if (!(r.hinweise && r.hinweise.length)) {
+        if (r.sofort === "geplant") this._toast(neu ? this._sofortText("geplant", false) : "Gespeichert – wird gleich neu recherchiert.", false, 5000);
+        else this._toast(neu ? this._sofortText("", false) : "Gespeichert.");
+      }
+      this._dialogZu();
+      if (r.wunsch && r.wunsch.id && neu) {
+        this._filter = "aktiv";
+        this._hervorheben(r.wunsch.id);
+      }
+    }
+  }
+
+  _hervorheben(id) {
+    this._hervor = id;
+    this._scrollZu = id;
+    clearTimeout(this._hervorTimer);
+    this._hervorTimer = setTimeout(() => {
+      this._hervor = "";
+      const el = this.shadowRoot.querySelector(".wunsch.hervor");
+      if (el) el.classList.remove("hervor");
+    }, 3500);
+  }
+
+  _gekauftDialog(w) {
+    const b = this._bester(w);
+    const heute = kwHeute();
+    this._dialogAuf("gekauft", `<form onsubmit="return false">
+      <h3>„${kwEsc(w.titel)}“ gekauft</h3>
+      <div class="zwei"><label class="f"><span>Bezahlt gesamt (€)</span><input name="preis" type="number" min="0" step="0.01" inputmode="decimal" value="${b ? b.summe : ""}"><small>inkl. Versand${(w.menge || 1) > 1 ? ", für " + w.menge + " Stück" : ""}</small></label>
+      <label class="f"><span>Wo gekauft</span><input name="shop" maxlength="60" value="${kwEsc(b ? b.shop : "")}"></label></div>
+      <label class="f"><span>Kaufdatum</span><input name="datum" type="date" value="${heute}"></label>
+      <div class="dialog-knoepfe"><button type="button" class="knopf" data-a="abbrechen">Abbrechen</button><button type="button" class="knopf haupt gruen" data-a="gekauft-speichern"><ha-icon icon="mdi:check"></ha-icon><span>Als gekauft markieren</span></button></div>
+    </form>`, { wunsch: w.id });
+  }
+
+  async _gekauftSpeichern() {
+    const f = this.shadowRoot.querySelector(".huelle form");
+    if (!f) return;
+    const id = this._dialog.wunsch;
+    const r = await this._ausfuehren("kaufwuensche_aktion", { id, aktion: "gekauft", preis: f.preis.value === "" ? null : Number(f.preis.value), shop: f.shop.value, datum: f.datum.value, von: this._von() }, "Als gekauft markiert.");
+    if (r) { this._dialogZu(); this._offen.delete(id); }
+  }
+
+  _loeschenDialog(w) {
+    this._dialogAuf("loeschen", `<h3>Löschen?</h3><p>„${kwEsc(w.titel)}“ kommt in den Papierkorb und lässt sich 30 Tage lang zurückholen.</p>
+      <div class="dialog-knoepfe"><button type="button" class="knopf" data-a="abbrechen">Abbrechen</button><button type="button" class="knopf haupt rot" data-a="loeschen-ok" data-id="${kwEsc(w.id)}"><ha-icon icon="mdi:delete-outline"></ha-icon><span>Löschen</span></button></div>`);
+  }
+
+  _einstellungenDialog() {
+    const e = this._einst();
+    const mb = e.melden_bei || {};
+    const dienste = Object.keys((this._hass.services && this._hass.services.notify) || {}).filter((s) => s.startsWith("mobile_app_")).sort();
+    (e.geraete || []).forEach((g) => { if (!dienste.includes(g)) dienste.push(g); });
+    const geraete = dienste.length
+      ? dienste.map((s) => `<label class="check"><input type="checkbox" name="geraet" value="${kwEsc(s)}" ${(e.geraete || []).includes(s) ? "checked" : ""}><span>${kwEsc(s.replace(/^mobile_app_/, "").replace(/_/g, " "))}</span></label>`).join("")
+      : `<div class="dim">Keine Handys mit der Home-Assistant-App gefunden.</div>`;
+    this._dialogAuf("einstellungen", `<form onsubmit="return false">
+      <h3>Einstellungen</h3>
+      <label class="f"><span>Ausgeschlossene Shops</span><input name="ausgeschlossen" value="${kwEsc((e.ausgeschlossen || []).join(", "))}"><small>Mit Komma getrennt. Diese Shops tauchen nirgends auf – auch nicht in Quellen.</small></label>
+      <label class="check"><input type="checkbox" name="gelbe_zeigen" ${e.gelbe_zeigen !== false ? "checked" : ""}><span>Shops mit gelber Einschätzung zeigen <small>(z. B. Marktplatzhändler mit wenig Bewertungen oder Versand aus Übersee – immer mit Warnhinweis). Rote Shops werden nie gezeigt.</small></span></label>
+      <label class="f"><span>Region für Prospekte</span><input name="region" maxlength="120" value="${kwEsc(e.region || "")}"><small>Für regionale Angebote (Aldi Süd/Nord, Kaufland, Baumärkte).</small></label>
+      <h4>Meldungen</h4>
+      <label class="check"><input type="checkbox" name="melden" ${e.melden !== false ? "checked" : ""}><span>Meldungen schicken</span></label>
+      <div class="gruppe"><div class="gruppe-titel">An diese Handys</div>${geraete}</div>
+      <div class="gruppe"><div class="gruppe-titel">Melden bei</div>${KW_MELDEARTEN.map(([k, name]) => `<label class="check"><input type="checkbox" name="mb_${k}" ${mb[k] !== false ? "checked" : ""}><span>${name}</span></label>`).join("")}</div>
+      <label class="check"><input type="checkbox" name="whatsapp" ${e.whatsapp ? "checked" : ""}><span>Zusätzlich per WhatsApp</span></label>
+      <label class="f"><span>WhatsApp-Nummer</span><input name="whatsapp_nummer" inputmode="tel" value="${kwEsc(e.whatsapp_nummer || "")}" placeholder="z. B. 0176 …"><small>Mit deiner eigenen Nummer landen Meldungen ohne Ton in „Notiz an mich“.</small></label>
+      <label class="f"><span>Gekaufte behalten (Tage)</span><input name="gekaufte_behalten_tage" type="number" min="7" max="3650" value="${kwEsc(e.gekaufte_behalten_tage || 365)}"></label>
+      ${this._sofortEinstHtml(e)}
+      <div class="basis">${this._rechercheText()}${this._sofort().aktiv ? ", dazu sofort bei Bedarf" : ""}. Version ${KW_VERSION}.</div>
+      <div class="dialog-knoepfe"><button type="button" class="knopf" data-a="test"><ha-icon icon="mdi:bell-ring-outline"></ha-icon><span>Testmeldung</span></button><span class="platz"></span><button type="button" class="knopf" data-a="abbrechen">Abbrechen</button><button type="button" class="knopf haupt" data-a="einst-speichern"><span>Speichern</span></button></div>
+    </form>`);
+  }
+
+  _rechercheText() {
+    const zeiten = (this._daten && this._daten.recherche_zeiten) || [];
+    const aufgabe = "geplante Aufgabe „Kaufwünsche-Recherche“ in Claude";
+    return zeiten.length ? `Recherche: täglich ${kwEsc(zeiten.join(" und "))} Uhr (${aufgabe})` : `Recherche: ${aufgabe}`;
+  }
+
+  _sofortEinstHtml(e) {
+    const so = this._sofort();
+    let status;
+    if (!so.aktiv && so.token) {
+      status = `<div class="sofort-status"><ha-icon icon="mdi:flash-off"></ha-icon><div><b>Aus</b> – Token gespeichert${so.gesetzt ? " am " + kwEsc(kwDatum(so.gesetzt)) : ""}, aber die Adresse der geplanten Aufgabe fehlt.</div></div>`;
+    } else if (so.aktiv) {
+      const t = ["<b>An</b> – Token gespeichert" + (so.gesetzt ? " am " + kwEsc(kwDatum(so.gesetzt)) : "")];
+      if (so.letzter_start) t.push("letzter Start " + kwEsc(kwStand(so.letzter_start)));
+      status = `<div class="sofort-status an"><ha-icon icon="mdi:flash"></ha-icon><div>${t.join(" · ")}${so.fehler ? `<div class="rot-text">${kwEsc(so.fehler)}</div>` : ""}</div></div>`;
+    } else {
+      status = `<div class="sofort-status"><ha-icon icon="mdi:flash-off"></ha-icon><div><b>Aus</b> – ohne Token wird nur zu den festen Zeiten recherchiert.</div></div>`;
+    }
+    return `<h4>Sofort-Recherche</h4>${status}
+      <label class="f"><span>API-Token der geplanten Aufgabe</span><input name="sofort_token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${so.aktiv || so.token ? "gespeichert – zum Ersetzen neuen Token einfügen" : "sk-ant-oat01-…"}">
+        <small>Erzeugen in claude.ai/code/routines → „Kaufwünsche-Recherche“ → Bearbeiten → bei „Trigger“ auf + → API → Token erzeugen. Er wird dort nur einmal angezeigt und bleibt nur hier in Home Assistant gespeichert. Jeder Sofort-Lauf zählt zum Claude-Kontingent; höchstens ${kwEsc(so.max_stunde || 10)} Starts pro Stunde.</small></label>
+      <label class="check"><input type="checkbox" name="sofort_neue" ${e.sofort_neue !== false ? "checked" : ""}><span>Neue Wünsche und geänderte Bezeichnung oder Modellangaben sofort recherchieren <small>(sonst nur mit „Neu recherchieren“)</small></span></label>
+      <label class="f"><span>Adresse der geplanten Aufgabe</span><input name="sofort_url" value="${kwEsc(so.url || so.standard_url || "")}" placeholder="https://api.anthropic.com/v1/claude_code/routines/trig_…/fire" autocomplete="off" autocapitalize="off" spellcheck="false"><small>Wird beim Erzeugen des Tokens angezeigt; die Kennung trig_… allein reicht auch. Nur ändern, wenn die Aufgabe neu angelegt wurde.</small></label>
+      ${so.aktiv || so.token ? `<button type="button" class="knopf klein warn" data-a="token-loeschen"><ha-icon icon="mdi:key-remove"></ha-icon><span>Token entfernen</span></button>` : ""}`;
+  }
+
+  _einstellungenLesen() {
+    const f = this.shadowRoot.querySelector(".huelle form");
+    const mb = {};
+    KW_MELDEARTEN.forEach(([k]) => { mb[k] = f["mb_" + k].checked; });
+    const e = {
+      ausgeschlossen: f.ausgeschlossen.value, gelbe_zeigen: f.gelbe_zeigen.checked, region: f.region.value,
+      melden: f.melden.checked, geraete: Array.from(f.querySelectorAll('input[name="geraet"]:checked')).map((x) => x.value),
+      melden_bei: mb, whatsapp: f.whatsapp.checked, whatsapp_nummer: f.whatsapp_nummer.value,
+      gekaufte_behalten_tage: f.gekaufte_behalten_tage.value,
+      sofort_neue: f.sofort_neue.checked, sofort_url: f.sofort_url.value,
+    };
+    const token = f.sofort_token.value.trim();
+    if (token) e.sofort_token = token;
+    return e;
+  }
+
+  async _einstellungenSpeichern() {
+    const e = this._einstellungenLesen();
+    const mitToken = !!e.sofort_token;
+    if (!(await this._tokenVorab(e))) return;
+    const r = await this._ausfuehren("kaufwuensche_einstellungen", { einstellungen: e }, mitToken ? "Gespeichert – die Sofort-Recherche ist an." : "Einstellungen gespeichert.");
+    if (!r) return;
+    if (mitToken && r.sofort && !r.sofort.aktiv) this._toast("Token gespeichert – es fehlt noch die Adresse der geplanten Aufgabe.", true, 6000);
+    this._dialogZu();
+  }
+
+  // Bei der Integration geht ein neuer Token vorab verschlüsselt raus – nie mit den Einstellungen.
+  // Der Einmalschlüssel kommt nur als Dienst-Antwort zurück, die Home Assistant nicht aufzeichnet.
+  async _tokenVorab(e) {
+    if (!e.sofort_token || !this._integration()) return true;
+    const token = e.sofort_token;
+    delete e.sofort_token;
+    if (!KW_TOKEN_RE.test(token)) {
+      this._toast("Der Token sieht nicht richtig aus – er beginnt mit „sk-ant-“ und enthält nur Buchstaben, Ziffern, - und _.", true, 6000);
+      return false;
+    }
+    try {
+      const prep = await this._dienst("schluessel_vorbereiten", {});
+      const pad = kwB64dec(prep && prep.schluessel);
+      const raw = new TextEncoder().encode(token);
+      if (!prep || !prep.id || pad.length < raw.length) throw new Error("Vorbereitung fehlgeschlagen");
+      const r = await this._dienst("schluessel_setzen", { id: prep.id, wert: kwB64enc(raw.map((b, i) => b ^ pad[i])) });
+      if (!r || !r.ok) throw new Error((r && r.fehler) || "nicht gespeichert");
+      return true;
+    } catch (err) {
+      this._toast("Token nicht gespeichert: " + (err && err.message ? err.message : err), true, 6000);
+      return false;
+    }
+  }
+
+  async _testMeldung() {
+    const e = this._einstellungenLesen();
+    if (!(await this._tokenVorab(e))) return;
+    const r = await this._ausfuehren("kaufwuensche_einstellungen", { einstellungen: e });
+    if (!r) return;
+    try {
+      const t = await this._dienst("kaufwuensche_test", {});
+      if (t && t.ok) this._toast("Testmeldung verschickt (" + t.gesendet_an + (t.gesendet_an === 1 ? " Weg" : " Wege") + ").");
+      else this._toast((t && t.fehler) || "Testmeldung ging nicht raus.", true);
+    } catch (err) {
+      this._toast("Fehler: " + (err && err.message ? err.message : err), true);
+    }
+  }
+
+  _toast(text, fehler, dauer) {
+    const t = this.shadowRoot && this.shadowRoot.querySelector(".toast");
+    if (!t) return;
+    t.textContent = text;
+    t.classList.toggle("rot", !!fehler);
+    t.hidden = false;
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => { t.hidden = true; }, dauer || (fehler ? 6000 : 3500));
+  }
+
+  // ------------------------------------------------------------ Stil
+  _stil() {
+    return `
+    :host { display: block; --kw-gruen: var(--success-color, #43a047); --kw-gelb: var(--warning-color, #fb8c00); --kw-rot: var(--error-color, #db4437); --kw-blau: var(--info-color, #039be5); --kw-rand: var(--divider-color, rgba(127,127,127,.25)); --kw-weich: var(--secondary-background-color, rgba(127,127,127,.08)); }
+    ha-card { background: none; box-shadow: none; border: none; }
+    .rahmen { max-width: 920px; margin: 0 auto; padding: 12px 12px 80px; box-sizing: border-box; }
+    ha-icon { --mdc-icon-size: 18px; flex: none; }
+    button { font: inherit; color: inherit; }
+    a { color: var(--primary-color); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .kopf { display: flex; align-items: center; justify-content: space-between; margin: 4px 2px 2px; }
+    .kopf-titel { display: flex; align-items: center; gap: 8px; font-size: 22px; font-weight: 500; }
+    .kopf-titel ha-icon { --mdc-icon-size: 26px; color: var(--primary-color); }
+    .rund { border: none; background: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; cursor: pointer; color: var(--secondary-text-color); }
+    .rund:hover { background: var(--kw-weich); }
+    .rund ha-icon { --mdc-icon-size: 22px; }
+    .info { margin: 0 2px 10px; color: var(--secondary-text-color); font-size: 14px; line-height: 1.45; }
+    .info-zeile { color: var(--primary-text-color); }
+    .t-jetzt { color: var(--kw-gruen); }
+    .warnzeile { display: flex; gap: 6px; align-items: flex-start; color: var(--kw-rot); margin-top: 4px; }
+    .werkzeug { display: flex; gap: 8px; margin-bottom: 10px; }
+    .suche { flex: 1; display: flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid var(--kw-rand); border-radius: 10px; background: var(--card-background-color); min-height: 40px; }
+    .suche ha-icon { color: var(--secondary-text-color); }
+    .suche input { flex: 1; border: none; outline: none; background: none; color: var(--primary-text-color); font: inherit; font-size: 15px; min-width: 0; padding: 8px 0; }
+    .knopf { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 14px; min-height: 40px; border-radius: 10px; border: 1px solid var(--kw-rand); background: var(--card-background-color); cursor: pointer; font-size: 14px; white-space: nowrap; }
+    .knopf:hover { background: var(--kw-weich); }
+    .knopf:disabled { opacity: .5; cursor: default; }
+    .knopf.haupt { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: transparent; }
+    .knopf.haupt:hover { filter: brightness(1.08); }
+    .knopf.gruen { color: var(--kw-gruen); border-color: color-mix(in srgb, var(--kw-gruen) 45%, transparent); }
+    .knopf.haupt.gruen { background: var(--kw-gruen); color: #fff; }
+    .knopf.warn { color: var(--kw-rot); }
+    .knopf.haupt.rot { background: var(--kw-rot); color: #fff; }
+    .knopf.klein { min-height: 32px; padding: 4px 10px; font-size: 13px; }
+    .chips { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 10px; scrollbar-width: none; }
+    .chips::-webkit-scrollbar { display: none; }
+    .chip { flex: none; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--kw-rand); background: var(--card-background-color); border-radius: 18px; padding: 6px 12px; cursor: pointer; font-size: 14px; }
+    .chip.an { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: transparent; }
+    .chip .zahl { font-size: 12px; opacity: .8; }
+    .leer { text-align: center; color: var(--secondary-text-color); padding: 32px 16px; }
+    .leer.gross { display: flex; flex-direction: column; align-items: center; gap: 14px; line-height: 1.5; max-width: 520px; margin: 0 auto; }
+    .leer.gross ha-icon { --mdc-icon-size: 48px; color: var(--primary-color); opacity: .7; }
+    .leer.gross b { color: var(--primary-text-color); }
+    .leer.fehler { color: var(--kw-rot); display: flex; gap: 8px; justify-content: center; }
+    .wunsch { background: var(--card-background-color, #fff); border: 1px solid var(--kw-rand); border-radius: 14px; margin-bottom: 10px; overflow: hidden; transition: box-shadow .3s; }
+    .wunsch.hervor { box-shadow: 0 0 0 3px var(--primary-color); }
+    .w-kopf { display: flex; gap: 12px; padding: 12px; cursor: pointer; align-items: flex-start; outline: none; }
+    .w-kopf:focus-visible { background: var(--kw-weich); }
+    .w-kopf.statisch { cursor: default; align-items: center; }
+    .w-icon { width: 38px; height: 38px; border-radius: 10px; background: var(--kw-weich); display: grid; place-items: center; flex: none; color: var(--secondary-text-color); }
+    .w-icon ha-icon { --mdc-icon-size: 22px; }
+    .s-jetzt .w-icon { background: color-mix(in srgb, var(--kw-gruen) 16%, transparent); color: var(--kw-gruen); }
+    .s-angebot .w-icon { background: color-mix(in srgb, var(--kw-blau) 16%, transparent); color: var(--kw-blau); }
+    .s-warten .w-icon { background: color-mix(in srgb, var(--kw-gelb) 16%, transparent); color: var(--kw-gelb); }
+    .w-haupt { flex: 1; min-width: 0; }
+    .w-titel { font-size: 16px; font-weight: 500; line-height: 1.3; overflow-wrap: anywhere; }
+    .menge { margin-left: 8px; font-size: 13px; font-weight: 400; color: var(--secondary-text-color); white-space: nowrap; }
+    .w-unter { font-size: 13px; color: var(--secondary-text-color); margin-top: 1px; overflow-wrap: anywhere; }
+    .w-zeile { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .w-preis { font-size: 14px; margin-top: 6px; color: var(--primary-text-color); }
+    .w-preis .ok, .ok { color: var(--kw-gruen); }
+    .pfeil { color: var(--secondary-text-color); transition: transform .2s; margin-top: 8px; }
+    .offen .pfeil { transform: rotate(180deg); }
+    .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; font-weight: 500; padding: 3px 9px 3px 7px; border-radius: 12px; white-space: nowrap; }
+    .badge ha-icon { --mdc-icon-size: 15px; }
+    .b-jetzt { background: var(--kw-gruen); color: #fff; }
+    .b-angebot { background: var(--kw-blau); color: #fff; }
+    .b-warten { background: color-mix(in srgb, var(--kw-gelb) 22%, transparent); color: var(--primary-text-color); }
+    .b-warten ha-icon { color: var(--kw-gelb); }
+    .b-gekauft { background: color-mix(in srgb, var(--kw-gruen) 18%, transparent); color: var(--primary-text-color); }
+    .b-gekauft ha-icon { color: var(--kw-gruen); }
+    .b-grau { background: var(--kw-weich); color: var(--secondary-text-color); }
+    .b-rand { border: 1px dashed var(--kw-rand); color: var(--secondary-text-color); }
+    .mini { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; padding: 3px 8px; border-radius: 12px; background: var(--kw-weich); white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+    .mini ha-icon { --mdc-icon-size: 15px; }
+    .m-angebot ha-icon { color: var(--kw-gruen); }
+    .m-ankuendigung ha-icon { color: var(--kw-blau); }
+    .m-grau { color: var(--secondary-text-color); }
+    .w-detail { border-top: 1px solid var(--kw-rand); padding: 4px 12px 12px; }
+    .abschnitt { padding: 12px 0; border-bottom: 1px solid var(--kw-rand); }
+    .abschnitt:last-of-type { border-bottom: none; }
+    h4 { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; font-size: 14px; font-weight: 600; color: var(--secondary-text-color); text-transform: uppercase; letter-spacing: .03em; }
+    h4 ha-icon { --mdc-icon-size: 17px; }
+    .unterkopf { font-size: 13px; font-weight: 600; margin: 4px 0 6px; }
+    .text { font-size: 14px; line-height: 1.5; margin-top: 8px; }
+    .basis { font-size: 12.5px; color: var(--secondary-text-color); margin-top: 6px; line-height: 1.4; }
+    .dim { color: var(--secondary-text-color); font-size: 12.5px; }
+    .klein-zeile { font-size: 13px; margin-top: 6px; line-height: 1.4; }
+    .hervorzeile { font-size: 15px; font-weight: 500; margin-bottom: 8px; }
+    .empf { border-left: 4px solid var(--kw-rand); background: var(--kw-weich); border-radius: 8px; padding: 10px 12px; }
+    .empf.e-jetzt { border-color: var(--kw-gruen); }
+    .empf.e-angebot { border-color: var(--kw-blau); }
+    .empf.e-warten { border-color: var(--kw-gelb); }
+    .empf.e-gekauft { border-color: var(--kw-gruen); }
+    .empf-kopf { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 16px; }
+    .empf-text { font-size: 14px; line-height: 1.5; margin-top: 8px; }
+    .streifen { display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; }
+    .zelle { border-radius: 6px; padding: 6px 0 5px; text-align: center; display: flex; flex-direction: column; gap: 2px; border: 2px solid transparent; min-width: 0; }
+    .zelle .m { font-size: 11px; opacity: .85; }
+    .zelle .v { font-size: 12px; font-weight: 600; }
+    .zelle.beste { border-color: var(--primary-text-color); }
+    .zelle.jetzt .m { text-decoration: underline; font-weight: 700; }
+    .s-2 { background: #1b5e20; color: #fff; }
+    .s-1 { background: #43a047; color: #fff; }
+    .s0 { background: var(--kw-weich); color: var(--primary-text-color); }
+    .s1 { background: #fb8c00; color: #1a1a1a; }
+    .s2 { background: #c62828; color: #fff; }
+    .legende { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--secondary-text-color); margin-top: 6px; }
+    .legende span { display: inline-flex; align-items: center; gap: 4px; }
+    .lg { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
+    .preis-zeile { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px dashed var(--kw-rand); }
+    .preis-zeile:last-of-type { border-bottom: none; }
+    .pz-shop { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
+    .pz-name { font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
+    .pz-extra { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 3px; align-items: center; }
+    .pz-preis { text-align: right; white-space: nowrap; font-size: 15px; }
+    .ampel { display: inline-block; width: 11px; height: 11px; border-radius: 50%; flex: none; margin-top: 5px; vertical-align: middle; }
+    .basis .ampel { margin: 0 2px 0 6px; width: 9px; height: 9px; }
+    .a-gruen { background: var(--kw-gruen); }
+    .a-gelb { background: var(--kw-gelb); }
+    .tag { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 10px; background: var(--kw-weich); color: var(--secondary-text-color); }
+    .t-gelb { background: color-mix(in srgb, var(--kw-gelb) 20%, transparent); color: var(--primary-text-color); }
+    .t-gruen { background: color-mix(in srgb, var(--kw-gruen) 15%, transparent); color: var(--primary-text-color); }
+    .t-gut { background: var(--kw-gruen); color: #fff; }
+    .link-knopf { display: inline-flex; align-items: center; gap: 4px; border: none; background: none; padding: 6px 0 0; color: var(--secondary-text-color); cursor: pointer; font-size: 13px; }
+    .ausg { margin: 6px 0 0; padding-left: 20px; font-size: 13px; color: var(--secondary-text-color); line-height: 1.5; }
+    .kennzahlen { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+    .kennzahl { flex: 1 1 90px; background: var(--kw-weich); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; }
+    .kennzahl b { font-size: 20px; font-weight: 600; }
+    .kennzahl span { font-size: 12px; color: var(--secondary-text-color); }
+    .anlaesse { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    .balken { display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; align-items: end; }
+    .bk { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; }
+    .bk-saeule { width: 100%; height: 64px; background: var(--kw-weich); border-radius: 4px; display: flex; align-items: flex-end; overflow: hidden; }
+    .bk-fuell { width: 100%; background: color-mix(in srgb, var(--kw-blau) 75%, transparent); border-radius: 4px 4px 0 0; }
+    .bk.jetzt .bk-fuell { background: var(--primary-color); }
+    .bk-wert { font-size: 10.5px; color: var(--secondary-text-color); }
+    .bk-m { font-size: 11px; }
+    .bk.jetzt .bk-m { font-weight: 700; text-decoration: underline; }
+    .angebote { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; margin-bottom: 8px; }
+    .angebot { border: 1px solid var(--kw-rand); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 4px; }
+    .angebot.aktuell { border-color: color-mix(in srgb, var(--kw-gruen) 55%, transparent); }
+    .angebot.angekuendigt { border-color: color-mix(in srgb, var(--kw-blau) 55%, transparent); }
+    .ang-kopf { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .ang-kopf .ampel { margin-top: 0; }
+    .ang-zeit { margin-left: auto; font-size: 12.5px; font-weight: 500; color: var(--kw-blau); }
+    .angebot.aktuell .ang-zeit { color: var(--kw-gruen); }
+    .ang-titel { font-size: 14px; }
+    .ang-preis { font-size: 17px; }
+    .ang-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+    .ang-link { display: inline-flex; align-items: center; gap: 4px; font-size: 13.5px; margin-top: 2px; }
+    .ang-link ha-icon { --mdc-icon-size: 14px; }
+    svg.verlauf { width: 100%; height: 64px; display: block; }
+    .verlauf-achse { display: flex; justify-content: space-between; font-size: 12px; color: var(--secondary-text-color); }
+    .felder { display: grid; grid-template-columns: 1fr; gap: 0; }
+    .feld { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; padding: 5px 0; border-bottom: 1px dashed var(--kw-rand); }
+    .feld span:first-child { color: var(--secondary-text-color); flex: none; }
+    .feld span:last-child { text-align: right; overflow-wrap: anywhere; }
+    .vorschlag { font-style: italic; color: var(--kw-blau); }
+    .quellen { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; }
+    .hinweisbox { display: flex; gap: 8px; font-size: 14px; line-height: 1.45; background: var(--kw-weich); padding: 10px; border-radius: 10px; }
+    .hinweisbox.gelb { background: color-mix(in srgb, var(--kw-gelb) 14%, transparent); margin-bottom: 8px; }
+    .hinweisbox.blau { background: color-mix(in srgb, var(--kw-blau) 12%, transparent); }
+    .hinweisbox.blau ha-icon, .b-laeuft ha-icon, .m-laeuft ha-icon { color: var(--kw-blau); }
+    .sofort-status { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; line-height: 1.45; background: var(--kw-weich); padding: 10px; border-radius: 10px; margin-bottom: 10px; }
+    .sofort-status.an { background: color-mix(in srgb, var(--kw-gruen) 12%, transparent); }
+    .sofort-status.an > ha-icon { color: var(--kw-gruen); }
+    .rot-text { color: var(--kw-rot); margin-top: 4px; }
+    .aktionen { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 12px; }
+    .pk-kopf { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; color: var(--secondary-text-color); margin: 0 2px 10px; }
+    .huelle { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 20; display: flex; align-items: flex-start; justify-content: center; overflow-y: auto; padding: 24px 10px; box-sizing: border-box; }
+    .huelle[hidden] { display: none; }
+    .dialog { background: var(--card-background-color, #fff); color: var(--primary-text-color); border-radius: 16px; width: 100%; max-width: 560px; padding: 16px 16px 12px; box-sizing: border-box; box-shadow: 0 10px 40px rgba(0,0,0,.35); }
+    .dialog h3 { margin: 0 0 12px; font-size: 19px; font-weight: 500; }
+    .dialog h4 { margin: 16px 0 8px; }
+    .dialog p { line-height: 1.5; }
+    .f { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; min-width: 0; }
+    .f > span { font-size: 13px; color: var(--secondary-text-color); }
+    .f input, .f select, .f textarea { font: inherit; font-size: 15px; padding: 9px 10px; border: 1px solid var(--kw-rand); border-radius: 8px; background: var(--primary-background-color, transparent); color: var(--primary-text-color); width: 100%; box-sizing: border-box; min-height: 40px; }
+    .f input:focus, .f select:focus, .f textarea:focus { outline: 2px solid var(--primary-color); outline-offset: -1px; }
+    .f small { font-size: 12px; color: var(--secondary-text-color); line-height: 1.35; }
+    .f small.fehlerhilfe { color: var(--kw-rot); }
+    .zwei { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+    .check { display: flex; gap: 10px; align-items: flex-start; font-size: 14.5px; margin: 6px 0 10px; cursor: pointer; line-height: 1.4; }
+    .check input { width: 18px; height: 18px; margin: 1px 0 0; flex: none; accent-color: var(--primary-color); }
+    .check small { color: var(--secondary-text-color); font-size: 12.5px; }
+    .gruppe { border: 1px solid var(--kw-rand); border-radius: 10px; padding: 8px 10px 2px; margin-bottom: 10px; }
+    .gruppe-titel { font-size: 13px; color: var(--secondary-text-color); margin-bottom: 2px; }
+    .gruppe .check { margin: 6px 0; }
+    .fehlertext { color: var(--kw-rot); font-size: 14px; margin: 4px 0 8px; }
+    .dialog-knoepfe { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 8px; position: sticky; bottom: -12px; background: var(--card-background-color, #fff); padding: 8px 0 4px; }
+    .dialog-knoepfe .platz { flex: 1; }
+    .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--primary-text-color, #222); color: var(--card-background-color, #fff); padding: 10px 16px; border-radius: 10px; font-size: 14px; z-index: 30; max-width: calc(100% - 32px); box-shadow: 0 4px 16px rgba(0,0,0,.3); line-height: 1.4; }
+    .toast.rot { background: var(--kw-rot); color: #fff; }
+    .toast[hidden] { display: none; }
+    @media (max-width: 520px) {
+      .rahmen { padding: 8px 8px 80px; }
+      .zwei { grid-template-columns: 1fr; }
+      .w-kopf { gap: 10px; padding: 10px; }
+      .w-icon { width: 34px; height: 34px; }
+      .zelle .v { font-size: 10.5px; }
+      .zelle .m { font-size: 10px; }
+      .knopf span { white-space: nowrap; }
+      .werkzeug .knopf.haupt span { display: inline; }
+      .huelle { padding: 0; align-items: flex-start; }
+      .dialog { border-radius: 0; max-width: none; min-height: 100%; }
+      .angebote { grid-template-columns: 1fr; }
+    }
+    `;
+  }
+}
+
+if (!customElements.get("kaufwuensche-karte")) customElements.define("kaufwuensche-karte", KaufwuenscheKarte);
+window.customCards = window.customCards || [];
+if (!window.customCards.some((c) => c.type === "kaufwuensche-karte")) {
+  window.customCards.push({ type: "kaufwuensche-karte", name: "Kaufwünsche", description: "Kaufwunschliste mit Preis-, Saison- und Angebotsrecherche" });
+}
+console.info("%c KAUFWÜNSCHE %c " + KW_VERSION + " ", "background:#039be5;color:#fff;border-radius:3px 0 0 3px", "background:#555;color:#fff;border-radius:0 3px 3px 0");

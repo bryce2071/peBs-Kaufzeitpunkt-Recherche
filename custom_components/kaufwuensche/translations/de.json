@@ -1,0 +1,222 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Kaufwünsche einrichten",
+        "description": "Die Recherche macht eine geplante Claude-Aufgabe (Vorlage im Repo unter docs/). Alles hier ist optional und lässt sich später unter „Konfigurieren“ ändern. Liegen schon Daten der früheren Pyscript-Fassung in /config/kaufwuensche/, werden sie übernommen – API-Token: {token}.",
+        "data": {
+          "routine": "Geplante Aufgabe (trig_… oder Adresse)",
+          "token": "API-Token der Aufgabe",
+          "plan": "Uhrzeiten der planmäßigen Recherche",
+          "link": "Adresse der Liste"
+        },
+        "data_description": {
+          "routine": "Für die Sofort-Recherche. Steht in der Adresse der Aufgabe auf {routinen} (…/routines/trig_…); die ganze Adresse einfügen geht auch.",
+          "token": "Für die Sofort-Recherche, beginnt mit sk-ant-. In {routinen} die Aufgabe öffnen → Bearbeiten → bei „Trigger“ auf + → API → Token erzeugen. Wird nur einmal angezeigt; geht auch später in den Einstellungen der Karte.",
+          "plan": "Nur zur Anzeige in der Karte, z. B. 05:37, 19:37.",
+          "link": "Dashboard-Adresse mit der Karte, z. B. /kauf-wuensche/liste. Tippen auf eine Meldung öffnet dort den Wunsch. Leer = Meldungen ohne Link."
+        }
+      }
+    },
+    "error": {
+      "pyscript_aktiv": "Die Pyscript-Fassung (pyscript/kaufwuensche.py) läuft noch. Bitte die Datei zuerst entfernen oder umbenennen und Pyscript neu laden, sonst schreiben beide in dieselben Dateien.",
+      "routine_ungueltig": "Das sieht nicht nach einer geplanten Aufgabe aus – die Kennung beginnt mit trig_.",
+      "token_ungueltig": "Der API-Token sieht nicht richtig aus – er beginnt mit sk-ant- und enthält nur Buchstaben, Ziffern, - und _.",
+      "plan_ungueltig": "Bitte Uhrzeiten wie 05:37 eingeben, mehrere mit Komma getrennt.",
+      "link_ungueltig": "Bitte eine Adresse in Home Assistant eingeben, die mit / beginnt, z. B. /kauf-wuensche/liste."
+    },
+    "abort": {
+      "already_configured": "Kaufwünsche ist schon eingerichtet.",
+      "single_instance_allowed": "Kaufwünsche ist schon eingerichtet."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Kaufwünsche",
+        "description": "API-Token: {token}. Ein neuer ersetzt den bisherigen; leer lassen = unverändert.",
+        "data": {
+          "routine": "Geplante Aufgabe (trig_… oder Adresse)",
+          "token": "Neuer API-Token",
+          "token_entfernen": "API-Token entfernen",
+          "plan": "Uhrzeiten der planmäßigen Recherche",
+          "link": "Adresse der Liste"
+        },
+        "data_description": {
+          "routine": "Steht in der Adresse der Aufgabe auf {routinen} (…/routines/trig_…).",
+          "token": "Beginnt mit sk-ant- (API-Token der Aufgabe).",
+          "token_entfernen": "Danach wird nur noch zu den festen Zeiten recherchiert.",
+          "plan": "Nur zur Anzeige in der Karte, z. B. 05:37, 19:37.",
+          "link": "Dashboard-Adresse mit der Karte, z. B. /kauf-wuensche/liste. Leer = Meldungen ohne Link."
+        }
+      }
+    },
+    "error": {
+      "pyscript_aktiv": "Die Pyscript-Fassung (pyscript/kaufwuensche.py) läuft noch. Bitte die Datei zuerst entfernen oder umbenennen und Pyscript neu laden.",
+      "routine_ungueltig": "Das sieht nicht nach einer geplanten Aufgabe aus – die Kennung beginnt mit trig_.",
+      "token_ungueltig": "Der API-Token sieht nicht richtig aus – er beginnt mit sk-ant- und enthält nur Buchstaben, Ziffern, - und _.",
+      "plan_ungueltig": "Bitte Uhrzeiten wie 05:37 eingeben, mehrere mit Komma getrennt.",
+      "link_ungueltig": "Bitte eine Adresse in Home Assistant eingeben, die mit / beginnt, z. B. /kauf-wuensche/liste."
+    }
+  },
+  "services": {
+    "liste": {
+      "name": "Liste",
+      "description": "Liefert alle Kaufwünsche samt Recherche, Einstellungen und Papierkorb. Mit „Für die Recherche“ nur die aktiven Wünsche mit Prüfmodus (voll, schnell, keiner) und dem bisherigen Stand; mit Kennungen (Sofort-Lauf) nur diese Wünsche.",
+      "fields": {
+        "fuer_recherche": {
+          "name": "Für die Recherche",
+          "description": "Kompakte Liste für die geplante Aufgabe."
+        },
+        "ids": {
+          "name": "Kennungen",
+          "description": "Nur diese Wünsche (Liste oder mit Komma getrennt) – für den Sofort-Lauf."
+        }
+      }
+    },
+    "speichern": {
+      "name": "Wunsch speichern",
+      "description": "Legt einen Kaufwunsch an (ohne id) oder ändert ihn (mit id). Neue oder geänderte Angaben werden neu recherchiert.",
+      "fields": {
+        "wunsch": {
+          "name": "Wunsch",
+          "description": "titel (Pflicht), hersteller, marke, modell, modellnummer, ean, menge, zielpreis (pro Stück), spaetestens (JJJJ-MM-TT), alternativen (true = auch vergleichbare Artikel), kategorie, link, notiz; id zum Ändern."
+        },
+        "von": {
+          "name": "Von",
+          "description": "Wer speichert (Anzeigename)."
+        }
+      }
+    },
+    "aktion": {
+      "name": "Aktion",
+      "description": "Gekauft, wieder aktiv, pausieren, neu recherchieren oder gefundene Artikelangaben übernehmen.",
+      "fields": {
+        "id": {
+          "name": "Kennung",
+          "description": "Kennung des Wunsches."
+        },
+        "aktion": {
+          "name": "Aktion",
+          "description": "Was passieren soll."
+        },
+        "preis": {
+          "name": "Preis",
+          "description": "Bei „gekauft“: bezahlter Gesamtpreis in Euro."
+        },
+        "shop": {
+          "name": "Shop",
+          "description": "Bei „gekauft“: wo gekauft."
+        },
+        "datum": {
+          "name": "Datum",
+          "description": "Bei „gekauft“: Kaufdatum (Standard heute)."
+        },
+        "von": {
+          "name": "Von",
+          "description": "Wer (Anzeigename)."
+        }
+      }
+    },
+    "loeschen": {
+      "name": "Löschen",
+      "description": "Verschiebt einen Kaufwunsch in den Papierkorb (30 Tage wiederherstellbar).",
+      "fields": {
+        "id": {
+          "name": "Kennung",
+          "description": "Kennung des Wunsches."
+        },
+        "von": {
+          "name": "Von",
+          "description": "Wer (Anzeigename)."
+        }
+      }
+    },
+    "wiederherstellen": {
+      "name": "Wiederherstellen",
+      "description": "Holt einen Kaufwunsch aus dem Papierkorb zurück.",
+      "fields": {
+        "id": {
+          "name": "Kennung",
+          "description": "Kennung des Wunsches."
+        }
+      }
+    },
+    "papierkorb_leeren": {
+      "name": "Papierkorb leeren",
+      "description": "Löscht alle Wünsche im Papierkorb endgültig."
+    },
+    "einstellungen": {
+      "name": "Einstellungen",
+      "description": "Ändert die Einstellungen (ausgeschlossen, gelbe_zeigen, melden, geraete, whatsapp, whatsapp_nummer, melden_bei, region, gekaufte_behalten_tage, sofort_neue, sofort_url, sofort_token_loeschen). Nicht genannte Werte bleiben. Den API-Token nimmt dieser Dienst nicht an – er stünde sonst im Ereignisverlauf.",
+      "fields": {
+        "einstellungen": {
+          "name": "Einstellungen",
+          "description": "Zu ändernde Einstellungen."
+        }
+      }
+    },
+    "recherche_speichern": {
+      "name": "Recherche speichern",
+      "description": "Schreibt das Recherche-Ergebnis zu einem Wunsch (von der geplanten Claude-Aufgabe). Ausgeschlossene Shops (z. B. eBay) und Shops mit Einschätzung „rot“ werden entfernt; neue gute Angebote lösen eine Meldung aus.",
+      "fields": {
+        "id": {
+          "name": "Kennung",
+          "description": "Kennung des Wunsches."
+        },
+        "recherche": {
+          "name": "Recherche",
+          "description": "produkt, kategorie, referenz, zielpreis_vorschlag, empfehlung, saison, wahrscheinlichkeit, preise, angebote, ausgeblendet, quellen, zusammenfassung."
+        },
+        "modus": {
+          "name": "Modus",
+          "description": "voll oder schnell (schnell behält Saison und Wahrscheinlichkeit, wenn sie fehlen)."
+        }
+      }
+    },
+    "lauf": {
+      "name": "Recherche-Lauf melden",
+      "description": "Die Recherche meldet hier, wann sie lief und was sie geprüft hat (Anzeige in der Karte). Sofort-Läufe werden getrennt vermerkt, damit die Warnung „Recherche ausgefallen“ weiter den Zeitplan überwacht.",
+      "fields": {
+        "text": {
+          "name": "Text",
+          "description": "Kurze Zusammenfassung."
+        },
+        "fehler": {
+          "name": "Fehler",
+          "description": "Fehlertext, falls etwas nicht ging."
+        },
+        "geprueft": {
+          "name": "Geprüft",
+          "description": "Anzahl geprüfter Wünsche."
+        },
+        "sofort": {
+          "name": "Sofort-Lauf",
+          "description": "Von Home Assistant gestarteter Lauf statt planmäßigem Lauf."
+        }
+      }
+    },
+    "test": {
+      "name": "Testmeldung",
+      "description": "Schickt eine Testmeldung an die eingestellten Handys (und per WhatsApp, wenn eingeschaltet)."
+    },
+    "schluessel_vorbereiten": {
+      "name": "Token-Eingabe vorbereiten",
+      "description": "Nur für die Karte: liefert einen Einmalschlüssel (5 Minuten gültig, einmal verwendbar), mit dem die Karte den API-Token verschlüsselt an „API-Token speichern“ schickt."
+    },
+    "schluessel_setzen": {
+      "name": "API-Token speichern",
+      "description": "Nur für die Karte: speichert den API-Token der geplanten Aufgabe, verschlüsselt übertragen (Base64 von Token XOR Einmalschlüssel). Er landet nur in /config/kaufwuensche/sofort.json (Rechte 600); die Antwort enthält ihn nie.",
+      "fields": {
+        "id": {
+          "name": "Kennung",
+          "description": "Kennung des Einmalschlüssels."
+        },
+        "wert": {
+          "name": "Verschlüsselter Token",
+          "description": "Base64 von Token XOR Einmalschlüssel."
+        }
+      }
+    }
+  }
+}

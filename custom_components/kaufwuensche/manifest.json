@@ -1,6 +1,6 @@
 {
   "domain": "kaufwuensche",
-  "name": "Kaufwünsche",
+  "name": "peBs Kaufwünsche",
   "codeowners": ["@bryce2071"],
   "config_flow": true,
   "dependencies": ["frontend", "http"],

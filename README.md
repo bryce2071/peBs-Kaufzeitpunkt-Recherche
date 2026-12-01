@@ -59,7 +59,7 @@ Die Wünsche liegen nur in deinem Home Assistant – nie in diesem Repository.
 
 1. **Einstellungen → Marketplace → Über Link hinzufügen** und
    `https://github.com/bryce2071/peBs-Kaufzeitpunkt-Recherche` eintragen (Typ *Integration*), dann
-   **Kaufwünsche** installieren und Home Assistant neu starten.
+   **peBs Kaufwünsche** installieren und Home Assistant neu starten.
 2. **Einstellungen → Geräte & Dienste → Integration hinzufügen → Kaufwünsche**. Der Dialog fragt (alles
    optional, später unter *Konfigurieren* änderbar):
    - **geplante Aufgabe** (`trig_…` bzw. ihre Adresse) und **API-Token** – nur für die Sofort-Recherche,

@@ -7,7 +7,7 @@
  * Den API-Token der Sofort-Recherche schickt die Karte an die Integration nur verschlüsselt (Token XOR
  * Einmalschlüssel aus kaufwuensche.schluessel_vorbereiten), damit er nicht im Ereignisverlauf landet.
  */
-const KW_VERSION = "1.2.0";
+const KW_VERSION = "1.3.0";
 const KW_SENSOR = "sensor.kaufwuensche";
 const MONATE = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
 const WT = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
@@ -378,16 +378,16 @@ class KaufwuenscheKarte extends HTMLElement {
     }).join("");
     const l = this._liste(this._filter);
     if (this._filter === "papierkorb") {
-      liste.innerHTML = l.length
+      liste.innerHTML = this._hilfeListe() + (l.length
         ? `<div class="pk-kopf"><span>Gelöschte Wünsche bleiben 30 Tage hier.</span><button class="knopf klein warn" data-a="pk-leeren">Papierkorb leeren</button></div>` + l.map((w) => this._papierkorbHtml(w)).join("")
-        : `<div class="leer">Der Papierkorb ist leer.</div>`;
+        : `<div class="leer">Der Papierkorb ist leer.</div>`);
       return;
     }
     if (!l.length) {
-      liste.innerHTML = this._leerHtml();
+      liste.innerHTML = this._hilfeListe() + this._leerHtml();
       return;
     }
-    liste.innerHTML = l.map((w) => this._wunschHtml(w)).join("");
+    liste.innerHTML = this._hilfeListe() + l.map((w) => this._wunschHtml(w)).join("");
     // Solange ein Sofort-Lauf wartet oder läuft: jede Minute neu laden (Ergebnis, Ablauf nach laufzeit_min)
     clearTimeout(this._laufTimer);
     if ((this._daten.wuensche || []).some((w) => this._laeuft(w) || this._wartet(w))) this._laufTimer = setTimeout(() => this._laden(), 60000);
@@ -429,7 +429,7 @@ class KaufwuenscheKarte extends HTMLElement {
     if (sl.fehler && (!lauf.stand || sl.stand > lauf.stand)) warn += `<div class="warnzeile"><ha-icon icon="mdi:alert-outline"></ha-icon><span>Letzter Sofort-Lauf: ${kwEsc(sl.fehler)}</span></div>`;
     if (d.hinweis_lauf) warn += `<div class="warnzeile"><ha-icon icon="mdi:clock-alert-outline"></ha-icon><span>${kwEsc(d.hinweis_lauf)} Die geplante Aufgabe „Kaufwünsche-Recherche“ in Claude prüfen.</span></div>`;
     const sofortZeile = sl.stand && (!lauf.stand || sl.stand > lauf.stand) ? `<div class="info-lauf">Sofort-Lauf ${kwEsc(kwStand(sl.stand))}${sl.text ? " – " + kwEsc(String(sl.text).replace(/^Sofort-Lauf:\s*/, "")) : ""}</div>` : "";
-    return `<div class="info-zeile">${teile.join(" · ")}</div><div class="info-lauf">${kwEsc(laufZeile)}</div>${sofortZeile}${warn}`;
+    return `<div class="info-zeile">${teile.join(" · ")}</div><div class="info-lauf">${kwEsc(laufZeile)}</div>${sofortZeile}${warn}${this._hilfeAllgemein()}`;
   }
 
   _leerHtml() {
@@ -442,6 +442,49 @@ class KaufwuenscheKarte extends HTMLElement {
     }
     const namen = { jetzt: "Gerade ist nichts dabei, das du jetzt kaufen solltest.", angebot: "Zurzeit keine Angebote für deine Wünsche.", pausiert: "Keine pausierten Wünsche.", gekauft: "Noch nichts gekauft." };
     return `<div class="leer">${namen[this._filter] || "Keine Einträge."}</div>`;
+  }
+
+  // ------------------------------------------------------------ Erklärungen
+  /* Zugeklappte Erklärung; ob offen oder zu, bleibt beim Neuzeichnen erhalten. Leere Punkte (false, "") fallen weg. */
+  _hilfe(key, titel, punkte, nachsatz = "") {
+    if (!this._hilfeOffen) {
+      this._hilfeOffen = new Set();
+      const wurzel = this.shadowRoot || this;
+      // Der Klick merkt den neuen Zustand sofort (falls gleich neu gezeichnet wird), „toggle“ gleicht danach ab.
+      wurzel.addEventListener("click", (ev) => {
+        const d = ev.target.closest ? ev.target.closest("summary")?.parentElement : null;
+        if (d?.dataset?.hilfe) { if (d.open) this._hilfeOffen.delete(d.dataset.hilfe); else this._hilfeOffen.add(d.dataset.hilfe); }
+      }, true);
+      wurzel.addEventListener("toggle", (ev) => {
+        const d = ev.target;
+        if (d?.dataset?.hilfe) { if (d.open) this._hilfeOffen.add(d.dataset.hilfe); else this._hilfeOffen.delete(d.dataset.hilfe); }
+      }, true);
+    }
+    return `<details class="pebs-hilfe" data-hilfe="${key}"${this._hilfeOffen.has(key) ? " open" : ""}><summary><ha-icon icon="mdi:help-circle-outline"></ha-icon><span>${titel}</span><ha-icon class="pebs-hilfe-pfeil" icon="mdi:chevron-down"></ha-icon></summary><div class="pebs-hilfe-text"><ul>${punkte.filter(Boolean).map((p) => `<li>${p}</li>`).join("")}</ul>${nachsatz ? `<p>${nachsatz}</p>` : ""}</div></details>`;
+  }
+
+  _hilfeAllgemein() {
+    const so = this._sofort();
+    return this._hilfe("allgemein", "Wichtig zu wissen", [
+      "Du trägst ein, was du kaufen möchtest. Eine geplante Claude-Aufgabe recherchiert je Wunsch die beste Kaufzeit im Jahr, Preise inklusive Versand mit Einschätzung des Shops, wie wahrscheinlich ein Angebot ist und aktuelle oder sicher angekündigte Angebote – auch aus Prospekten wie Aldi und Lidl.",
+      `${this._rechercheText()}. Neue Wünsche und geänderte Angaben werden voll recherchiert, sonst alle 7 Tage voll und dazwischen nur die Preise geprüft. Höchstens 6 volle Recherchen je Lauf.`,
+      so.aktiv ? "Die Sofort-Recherche ist an: „Neu recherchieren“ und – wenn eingestellt – neue Wünsche starten die Aufgabe gleich, das Ergebnis steht nach etwa 10–15 Minuten da. Jeder Lauf zählt zum Claude-Kontingent."
+        : "Ohne Sofort-Recherche (Token in den Einstellungen) wird nur zu den festen Zeiten recherchiert.",
+      "Shops: grün sind bekannte Händler, gelb kommen nur mit Warnhinweis (abschaltbar), rote mit Fakeshop-Verdacht werden nie gezeigt. Ausgeschlossene Shops – anfangs eBay und Kleinanzeigen – tauchen nirgends auf, auch nicht in den Quellen.",
+      "Meldungen aufs Handy (auf Wunsch auch per WhatsApp): neues gutes Angebot, angekündigtes Angebot, „jetzt kaufen“, Zielpreis erreicht, Angebotsstart und letzter Tag, „spätestens bis“ naht. Jede Meldung kommt nur einmal, Tippen öffnet den Wunsch.",
+      "Fällt die Recherche länger als 36 Stunden aus, steht oben eine Warnung. Die Wünsche liegen nur in deinem Home Assistant; Gelöschtes bleibt 30 Tage im Papierkorb.",
+    ]);
+  }
+
+  _hilfeListe() {
+    return this._hilfe("liste", "So funktioniert's", [
+      "Die Plakette sagt, was zu tun ist: <b>Jetzt kaufen</b>, <b>Angebot ab …</b> (auf ein Angebot warten), <b>Warten bis …</b>, <b>Angaben prüfen</b> (Artikel nicht eindeutig oder zu wenig Daten – in den Details steht, was fehlt) oder <b>Recherche folgt</b>.",
+      "Darunter stehen ein laufendes oder angekündigtes Angebot und der beste Preis inklusive Versand – mit ✓, wenn dein Zielpreis erreicht ist.",
+      "Antippen klappt die Details auf: Empfehlung mit Begründung (UVP, Ø 12 Monate, Tiefstpreis, Vorschlag für den Zielpreis), beste Kaufzeit je Monat, Preise und Anbieter, Angebots-Wahrscheinlichkeit, Angebote, Preisverlauf, gefundene Artikelangaben zum Übernehmen und Quellen.",
+      "Je genauer die Angaben – Modellname, Modellnummer oder EAN –, desto sicherer die Recherche. Mit Zielpreis kommt eine Meldung, sobald er erreicht ist; mit „Spätestens bis“ wird nicht länger gewartet.",
+      "<b>Gekauft</b> mit Preis, Shop und Datum zeigt oben, wie viel du im Jahr gegenüber dem Durchschnittspreis gespart hast. <b>Pausieren</b> nimmt einen Wunsch aus der Recherche, <b>Fortsetzen</b> holt ihn zurück.",
+      "Die Filter oben zeigen Aktiv, Jetzt kaufen, Mit Angebot, Pausiert, Gekauft und den Papierkorb.",
+    ]);
   }
 
   // ------------------------------------------------------------ Wunsch
@@ -1330,6 +1373,15 @@ class KaufwuenscheKarte extends HTMLElement {
     .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--primary-text-color, #222); color: var(--card-background-color, #fff); padding: 10px 16px; border-radius: 10px; font-size: 14px; z-index: 30; max-width: calc(100% - 32px); box-shadow: 0 4px 16px rgba(0,0,0,.3); line-height: 1.4; }
     .toast.rot { background: var(--kw-rot); color: #fff; }
     .toast[hidden] { display: none; }
+    details.pebs-hilfe { border: 1px dashed var(--divider-color, var(--kw-rand)); border-radius: 10px; padding: 6px 10px; margin: 8px 0; }
+    details.pebs-hilfe > summary { cursor: pointer; list-style: none; display: flex; gap: 6px; align-items: center; color: var(--primary-color); font-size: 13px; font-weight: 500; }
+    details.pebs-hilfe > summary::-webkit-details-marker { display: none; }
+    details.pebs-hilfe > summary ha-icon { --mdc-icon-size: 18px; flex: none; }
+    details.pebs-hilfe .pebs-hilfe-pfeil { margin-left: auto; transition: transform .2s; }
+    details.pebs-hilfe[open] .pebs-hilfe-pfeil { transform: rotate(180deg); }
+    .pebs-hilfe-text { font-size: 13.5px; line-height: 1.45; padding-top: 6px; color: var(--primary-text-color); }
+    .pebs-hilfe-text ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; }
+    .pebs-hilfe-text p { margin: 6px 0 0; } .pebs-hilfe-text b { font-weight: 600; }
     @media (max-width: 520px) {
       .rahmen { padding: 8px 8px 80px; }
       .zwei { grid-template-columns: 1fr; }

@@ -44,7 +44,7 @@ def test_neu_einrichten(hass: ha_attrappe.FakeHass) -> None:
         attribute = sensor(hass).attributes
         assert attribute["sofort_aktiv"] is False and attribute["recherche_veraltet"] == ""
         assert datei_lesen(hass)["wuensche"] == [] and datei_lesen(hass)["einstellungen"]["geraete"] == []
-        assert hass.extra_js == ["/kaufwuensche_dateien/kaufwuensche-karte.js?v=1.2.0"]
+        assert hass.extra_js == [f"/kaufwuensche_dateien/kaufwuensche-karte.js?v={kaufwuensche.const.VERSION}"]
         assert [p.url_path for p in hass.http.pfade] == ["/kaufwuensche_dateien"]
         assert sorted((h, m) for h, m, _ in hass.zeitplan) == [(0, 2), (3, 40), (7, 30)]
         liste = await dienst(hass, "liste")

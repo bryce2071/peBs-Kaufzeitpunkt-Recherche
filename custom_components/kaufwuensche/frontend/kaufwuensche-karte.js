@@ -7,7 +7,7 @@
  * Den API-Token der Sofort-Recherche schickt die Karte an die Integration nur verschlüsselt (Token XOR
  * Einmalschlüssel aus kaufwuensche.schluessel_vorbereiten), damit er nicht im Ereignisverlauf landet.
  */
-const KW_VERSION = "1.6.0";
+const KW_VERSION = "1.7.0";
 const KW_SENSOR = "sensor.kaufwuensche";
 const KW_HERKUNFT = "peBs Kaufwünsche";
 const MONATE = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
@@ -238,6 +238,265 @@ PebsSpeichern.STIL = `
   @keyframes pebs-sp-blinken { 50% { opacity:.35; } }
   @media (prefers-reduced-motion: reduce) { .pebs-sp-laeuft { animation:none; opacity:.6; } }
 `;
+
+// ------------------------------------------------------------------ ✕ zum Leeren (gleich in allen peBs-Karten)
+// Jedes Eingabe- und Suchfeld (Text, Zahl, Suche, E-Mail, Telefon, Passwort, mehrzeilig) zeigt rechts ein ✕, sobald etwas
+// drinsteht: in Suchfeldern immer, in den anderen Feldern, solange man darin schreibt (am Rechner auch beim Darüberfahren).
+// Ein Tipp aufs ✕ leert das Feld und meldet das der Karte wie getippt: „input“ sofort, „change“ beim Verlassen des Felds –
+// oder sofort, wenn das Feld nicht ausgewählt war. Ein Suchfeld, das nicht ausgewählt war, wird dabei nicht ausgewählt
+// (am Handy geht keine Tastatur auf). Strg+Z direkt danach holt den Text zurück. Am Aufbau der Karte ändert sich nichts:
+// Das ✕ ist ein Hintergrundbild im Feld, ein Tipp in seinen Bereich wird abgefangen. Ohne ✕ bleiben Datum und Uhrzeit,
+// schreibgeschützte Felder und Felder mit data-pebs-x="aus" (z. B. mit eigenem Knopf zum Leeren).
+// Einbinden: PebsLeeren.anbinden(shadowRoot) – auch für Fenster mit eigener Wurzel; mehrfaches Anbinden schadet nicht.
+class PebsLeeren {
+  static anbinden(wurzel) {
+    if (!wurzel) return null;
+    let l = PebsLeeren.gebunden.get(wurzel);
+    if (!l) {
+      l = new PebsLeeren(wurzel);
+      PebsLeeren.gebunden.set(wurzel, l);
+    }
+    return l;
+  }
+
+  constructor(wurzel) {
+    this.wurzel = wurzel;
+    this.treffer = null;
+    this.ueber = null;
+    try {
+      const blatt = new CSSStyleSheet();
+      blatt.replaceSync(PebsLeeren.stil());
+      wurzel.adoptedStyleSheets = [...(wurzel.adoptedStyleSheets || []), blatt];
+    } catch (e) {
+      return; // ältere Browser oder Tests ohne echtes DOM: ohne ✕
+    }
+    if (typeof wurzel.addEventListener !== "function") return;
+    this.markieren(wurzel);
+    if (typeof MutationObserver !== "undefined") {
+      new MutationObserver((liste) => {
+        for (const m of liste) for (const n of m.addedNodes) if (n.nodeType === 1) this.markieren(n);
+      }).observe(wurzel, { childList: true, subtree: true });
+    }
+    const an = (art, f) => wurzel.addEventListener(art, f, true);
+    an("pointerdown", (e) => this.runter(e));
+    an("mousedown", (e) => {
+      if (this.treffer && this.treffer.el === e.target) e.preventDefault(); // Fokus und Einfügemarke bleiben, wo sie sind
+    });
+    an("click", (e) => this.klick(e));
+    an("pointerover", (e) => {
+      if (e.pointerType === "mouse") this.breite(e.target);
+    });
+    an("pointermove", (e) => this.zeiger(e));
+    an("pointerout", (e) => {
+      if (e.target === this.ueber) this.zeiger(null);
+    });
+    an("focusin", (e) => this.breite(e.target));
+    an("focusout", (e) => this.verlassen(e.target));
+    an("input", (e) => {
+      if (e.isTrusted && e.target) delete e.target._pebsLeerAlt; // danach selbst getippt: Strg+Z wie gewohnt
+      if (e.target && e.target.localName === "textarea") this.breite(e.target); // Rollbalken kann dazukommen
+    });
+    an("change", (e) => {
+      if (e.target) delete e.target._pebsLeerOffen;
+    });
+    an("keydown", (e) => this.taste(e));
+  }
+
+  static feld(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.localName === "textarea") return true;
+    return el.localName === "input" && PebsLeeren.TYPEN.includes(el.type);
+  }
+
+  static suche(el) {
+    if (el.type === "search" || el.getAttribute("role") === "searchbox") return true;
+    const d = el.dataset ? Object.values(el.dataset) : [];
+    const text = [el.name, el.getAttribute("class"), el.getAttribute("aria-label"), el.getAttribute("placeholder"), ...d].join(" ");
+    return /such|search|filter/i.test(text);
+  }
+
+  // Felder kennzeichnen; ohne Platzhalter bekommen sie einen leeren, damit :placeholder-shown „leer“ anzeigt
+  markieren(knoten) {
+    const liste = PebsLeeren.feld(knoten) ? [knoten] : knoten.querySelectorAll ? knoten.querySelectorAll("input, textarea") : [];
+    for (const el of liste) {
+      if (!PebsLeeren.feld(el) || el.hasAttribute("data-pebs-x")) continue;
+      const suche = PebsLeeren.suche(el);
+      el.setAttribute("data-pebs-x", suche ? "suche" : "");
+      if (!(el.getAttribute("placeholder") || "").trim()) el.setAttribute("placeholder", " ");
+      if (suche && el.isConnected) this.breite(el);
+    }
+  }
+
+  aktiv(el) {
+    const a = el && el.getAttribute("data-pebs-x");
+    return a !== null && a !== undefined && a !== "aus";
+  }
+
+  // Schmale Felder bekommen ein kleineres ✕; in mehrzeiligen Feldern rückt es links neben den Rollbalken
+  breite(el) {
+    if (!PebsLeeren.feld(el) || !this.aktiv(el)) return;
+    if (el.localName === "textarea") {
+      const st = getComputedStyle(el);
+      const rb = el.offsetWidth - el.clientWidth - (parseFloat(st.borderLeftWidth) || 0) - (parseFloat(st.borderRightWidth) || 0);
+      const neu = rb > 0 ? `${rb}px` : "";
+      if (el.style.getPropertyValue("--pebs-x-rb") !== neu) {
+        if (neu) el.style.setProperty("--pebs-x-rb", neu);
+        else el.style.removeProperty("--pebs-x-rb");
+      }
+      return;
+    }
+    const w = el.offsetWidth;
+    if (w) el.toggleAttribute("data-pebs-x-eng", w < 110);
+  }
+
+  leer(el) {
+    try {
+      return el.matches(":placeholder-shown");
+    } catch (e) {
+      return !el.value;
+    }
+  }
+
+  // Ist das ✕ gerade zu sehen?
+  sichtbar(el, e) {
+    if (!this.aktiv(el) || el.readOnly || el.disabled || this.leer(el)) return false;
+    if (el.getAttribute("data-pebs-x") === "suche" || this.wurzel.activeElement === el) return true;
+    if (!e || e.pointerType !== "mouse") return false;
+    try {
+      return matchMedia("(any-hover: hover)").matches;
+    } catch (x) {
+      return true;
+    }
+  }
+
+  // Liegt der Zeiger auf dem ✕? Rechts im Feld, bei mehrzeiligen Feldern oben rechts
+  imX(el, e) {
+    const r = el.getBoundingClientRect();
+    if (!r.width) return false;
+    const st = getComputedStyle(el);
+    const rechts = el.localName === "textarea" // mehrzeilig: links vom Rollbalken
+      ? r.left + (parseFloat(st.borderLeftWidth) || 0) + el.clientWidth
+      : r.right - (parseFloat(st.borderRightWidth) || 0);
+    const breite = el.hasAttribute("data-pebs-x-eng") ? 26 : 34;
+    if (e.clientX < rechts - breite || e.clientX > rechts + 1) return false;
+    if (el.localName === "textarea") return e.clientY <= r.top + (parseFloat(st.borderTopWidth) || 0) + 34;
+    return true;
+  }
+
+  runter(e) {
+    this.treffer = null;
+    const el = e.target;
+    if (e.button || !PebsLeeren.feld(el) || !this.sichtbar(el, e) || !this.imX(el, e)) return;
+    this.treffer = { el, fokus: this.wurzel.activeElement === el, zeit: Date.now() };
+  }
+
+  klick(e) {
+    const t = this.treffer;
+    this.treffer = null;
+    if (!t || t.el !== e.target || e.button || Date.now() - t.zeit > 2500 || !this.imX(t.el, e)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    this.leeren(t.el, t.fokus);
+  }
+
+  leeren(el, fokus) {
+    el._pebsLeerAlt = el.value;
+    el.value = "";
+    this.melden(el, fokus);
+    if (fokus && !el.isConnected) this.wiederfinden(el); // die Karte hat das Feld neu gezeichnet: dort weiterschreiben
+  }
+
+  // input sofort; change beim Verlassen des Felds wie beim Tippen – oder sofort, wenn es nicht ausgewählt ist
+  melden(el, fokus) {
+    let ereignis;
+    try {
+      ereignis = new InputEvent("input", { bubbles: true, composed: true, inputType: "deleteContentBackward" });
+    } catch (x) {
+      ereignis = new Event("input", { bubbles: true, composed: true });
+    }
+    el.dispatchEvent(ereignis);
+    if (fokus && el.isConnected && this.wurzel.activeElement === el) el._pebsLeerOffen = true;
+    else el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  verlassen(el) {
+    if (!el || !el._pebsLeerOffen) return;
+    delete el._pebsLeerOffen;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  wiederfinden(alt) {
+    const merkmal = (el) => [el.localName, el.type, el.name, el.getAttribute("class"),
+      ...[...el.attributes].filter((a) => a.name.startsWith("data-") && !a.name.startsWith("data-pebs-x")).map((a) => `${a.name}=${a.value}`)].join("|");
+    const m = merkmal(alt);
+    const gleich = [...this.wurzel.querySelectorAll("input, textarea")].filter((el) => merkmal(el) === m);
+    if (gleich.length === 1) {
+      try {
+        gleich[0].focus({ preventScroll: true });
+      } catch (x) {
+        /* nichts */
+      }
+    }
+  }
+
+  // Strg+Z gleich nach dem Leeren holt den Text zurück
+  taste(e) {
+    const el = e.target;
+    if (!el || el._pebsLeerAlt === undefined || el.value !== "") return;
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || String(e.key).toLowerCase() !== "z") return;
+    e.preventDefault();
+    const alt = el._pebsLeerAlt;
+    delete el._pebsLeerAlt;
+    el.value = alt;
+    const offen = el._pebsLeerOffen;
+    delete el._pebsLeerOffen;
+    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    if (!offen) el.dispatchEvent(new Event("change", { bubbles: true })); // war das Leeren schon gemeldet, auch das Zurückholen
+  }
+
+  // Maus über dem ✕: Hand als Zeiger, ✕ dunkler
+  zeiger(e) {
+    const el = e && e.pointerType === "mouse" && PebsLeeren.feld(e.target) && this.sichtbar(e.target, e) && this.imX(e.target, e)
+      ? e.target : null;
+    if (el === this.ueber) return;
+    if (this.ueber) this.ueber.removeAttribute("data-pebs-x-ueber");
+    this.ueber = el;
+    if (el) el.setAttribute("data-pebs-x-ueber", "");
+  }
+
+  static stil() {
+    const bild = (deckung) => `url("data:image/svg+xml,${encodeURIComponent(
+      `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><circle cx='12' cy='12' r='10' fill='#7a7a7a' fill-opacity='${deckung}'/>`
+      + "<path d='M8.2 8.2l7.6 7.6M15.8 8.2l-7.6 7.6' stroke='#fff' stroke-width='2.2' stroke-linecap='round'/></svg>")}")`;
+    const v = '[data-pebs-x]:not([data-pebs-x="aus"]):not(:placeholder-shown):read-write';
+    const zu = (z) => [`${v}:is(:focus, [data-pebs-x="suche"])${z}`];
+    const ueber = (z) => [`${v}:hover${z}`];
+    const regel = (sel, inhalt) => `${sel.join(", ")} { ${inhalt} }`;
+    const an = `padding-right:30px !important; background-image:${bild(0.6)} !important; background-repeat:no-repeat !important;
+      background-size:18px 18px !important; background-position:right 7px center !important; background-origin:padding-box !important;`;
+    const eng = "padding-right:24px !important; background-size:15px 15px !important; background-position:right 5px center !important;";
+    const oben = "background-position:right calc(7px + var(--pebs-x-rb, 0px)) top 7px !important;";
+    const ohneDreher = "-webkit-appearance:none; appearance:none; margin:0;";
+    return `
+      ${regel(zu(""), an)}
+      ${regel(zu("[data-pebs-x-eng]"), eng)}
+      ${regel(zu("").map((s) => `textarea${s}`), oben)}
+      ${regel(zu("[data-pebs-x-eng]").map((s) => `input[type="number"]${s}::-webkit-inner-spin-button`), ohneDreher)}
+      @media (any-hover: hover) {
+        ${regel(ueber(""), an)}
+        ${regel(ueber("[data-pebs-x-eng]"), eng)}
+        ${regel(ueber("").map((s) => `textarea${s}`), oben)}
+        ${regel(ueber("[data-pebs-x-eng]").map((s) => `input[type="number"]${s}::-webkit-inner-spin-button`), ohneDreher)}
+        ${v}[data-pebs-x-ueber] { cursor:pointer !important; background-image:${bild(0.9)} !important; }
+      }
+      textarea[data-pebs-x]:not([data-pebs-x="aus"]):read-write { padding-right:30px !important; }
+      input[type="search"][data-pebs-x]:not([data-pebs-x="aus"])::-webkit-search-cancel-button { -webkit-appearance:none; appearance:none; display:none; }
+    `;
+  }
+}
+PebsLeeren.TYPEN = ["text", "search", "number", "email", "url", "tel", "password"];
+PebsLeeren.gebunden = new WeakMap();
+// ------------------------------------------------------------------ Ende „✕ zum Leeren“
 
 // ------------------------------------------------------------------ Markieren und kopieren (gleich in allen peBs-Karten)
 // Home Assistant sperrt im Dashboard das Markieren (hui-root: user-select:none). Der Baustein macht Texte und Zahlen der
@@ -1461,6 +1720,7 @@ class KaufwuenscheKarte extends HTMLElement {
   _aufbauen() {
     const root = this.attachShadow({ mode: "open" });
     this._mk = new PebsMarkieren(root);
+    PebsLeeren.anbinden(root); // ✕ zum Leeren in allen Eingabe- und Suchfeldern
     root.innerHTML = `<style>${this._stil()}</style>
       <ha-card>
         <div class="rahmen">
@@ -1615,6 +1875,7 @@ class KaufwuenscheKarte extends HTMLElement {
       "Fällt die Recherche länger als 36 Stunden aus, steht oben eine Warnung. Die Wünsche liegen nur in deinem Home Assistant; Gelöschtes bleibt 30 Tage im Papierkorb.",
       "<b>Speichern</b> (Wunsch, gekauft, Einstellungen): Der Knopf blinkt „Wird gespeichert …“. Danach schließt sich das Fenster und unten steht kurz, was gespeichert ist – klappt es nicht, bleibt es offen, der Knopf zeigt rot „✗ Nicht gespeichert“ und der Grund steht im Fenster bzw. unten.",
       "<b>Markieren und kopieren:</b> Texte und Zahlen lange antippen (Handy, Tablet) oder mit der Maus ziehen bzw. doppelt klicken – dann wie gewohnt kopieren. Solange etwas markiert ist, aktualisiert sich die Karte nicht, damit die Markierung bleibt; danach holt sie es nach.",
+      "<b>✕ zum Leeren:</b> Steht in einem Such- oder Eingabefeld etwas, zeigt es rechts ein ✕ – in Suchfeldern immer, in den anderen Feldern, während du darin schreibst (am Rechner auch beim Darüberfahren). Ein Tipp darauf leert das Feld; ein Suchfeld leert sich, ohne dass die Tastatur aufgeht. Strg+Z holt den Text gleich danach zurück. Datum und Uhrzeit haben kein ✕.",
       "<b>Weitergeben und fragen:</b> In den Details eines Wunschs stehen unter der Empfehlung, der besten Kaufzeit, den Preisen, der Angebots-Wahrscheinlichkeit, jedem Angebot und den Artikelangaben <b>Kopieren</b>, <b>Teilen</b>, <b>Als Aufgabe</b> und <b>Claude fragen</b>. Kopiert und geteilt wird, was dort zu sehen ist; Teilen schickt es an eine App (in der Android-App von Home Assistant „Teilen mit …“, dort „Nur einmal“ wählen), Als Aufgabe öffnet das Formular von peBs Familienaufgaben vorausgefüllt (Tag #Einkaufen), Claude fragen schickt die Frage samt Text an den peBs Assistenten – die Antwort steht darunter (die Recherche selbst startest du weiter mit „Neu recherchieren“).",
     ]);
   }

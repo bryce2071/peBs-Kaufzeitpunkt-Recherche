@@ -7,7 +7,7 @@
  * Den API-Token der Sofort-Recherche schickt die Karte an die Integration nur verschlüsselt (Token XOR
  * Einmalschlüssel aus kaufwuensche.schluessel_vorbereiten), damit er nicht im Ereignisverlauf landet.
  */
-const KW_VERSION = "1.3.0";
+const KW_VERSION = "1.4.0";
 const KW_SENSOR = "sensor.kaufwuensche";
 const MONATE = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
 const WT = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
@@ -74,7 +74,177 @@ const kwEanOk = (e) => {
   return (10 - (s % 10)) % 10 === z[z.length - 1];
 };
 
+// ------------------------------------------------------------------ Rückmeldung beim Speichern (gleich in allen peBs-Karten)
+// Der gedrückte Knopf blinkt „Wird gespeichert …“, danach steht dort „✓ Gespeichert“ oder „✗ Nicht gespeichert“ mit dem
+// Grund darunter. Der Zustand hängt am Merkmal des Knopfs (Aktion, Formular, Kennung, Beschriftung) und übersteht so
+// das Neuzeichnen der Karte. arbeit() meldet: false = nicht gespeichert, Text = nicht gespeichert mit Grund,
+// Fehler werfen = nicht gespeichert mit Fehlertext, null = abgebrochen bzw. Rückfrage (keine Anzeige),
+// alles andere = gespeichert.
+class PebsSpeichern {
+  constructor(wurzel) {
+    this.wurzel = wurzel;
+    this.stand = null;
+    this.geaendert = new Set();
+    try {
+      const blatt = new CSSStyleSheet();
+      blatt.replaceSync(PebsSpeichern.STIL);
+      wurzel.adoptedStyleSheets = [...wurzel.adoptedStyleSheets, blatt];
+    } catch (e) {
+      /* ohne eigenen Stil: nur der Text am Knopf wechselt */
+    }
+    this.beobachter = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => this.anwenden());
+  }
+
+  static merkmal(knopf) {
+    const attr = (el) => [...el.attributes]
+      .filter((a) => /^(data-|id$|name$|value$|type$)/.test(a.name))
+      .map((a) => `${a.name}=${a.value}`).join(",");
+    const teile = [`${knopf.tagName}[${attr(knopf)}]`];
+    const form = knopf.closest("form");
+    if (form) {
+      teile.push(`form[${attr(form)}]`);
+      form.querySelectorAll('input[type="hidden"]').forEach((i) => teile.push(`${i.name}=${i.value}`));
+    }
+    for (let el = knopf.parentElement; el; el = el.parentElement) {
+      const d = el.dataset || {};
+      if (el !== form && (d.id || d.key || d.uid)) {
+        teile.push(`${el.tagName}[${d.id || ""},${d.key || ""},${d.uid || ""}]`);
+        break;
+      }
+    }
+    teile.push(knopf._pebsSp ? knopf._pebsSp.text : (knopf.textContent || "").trim());
+    return teile.join("|");
+  }
+
+  // arbeit ausführen und den Stand am Knopf zeigen; texte: {laeuft, ok, fehler} ersetzt die Standardtexte
+  async speichern(knopf, arbeit, texte = {}) {
+    if (!knopf || !knopf.isConnected) return arbeit();
+    const merkmal = PebsSpeichern.merkmal(knopf);
+    if (this.stand && this.stand.merkmal === merkmal && this.stand.phase === "laeuft") return undefined; // läuft schon
+    this.beenden();
+    const s = {
+      merkmal, phase: "laeuft", grund: "",
+      texte: { laeuft: "Wird gespeichert …", ok: "✓ Gespeichert", fehler: "✗ Nicht gespeichert", ...texte },
+    };
+    this.stand = s;
+    this.anwenden();
+    const beginn = Date.now();
+    let ergebnis;
+    let grund = "";
+    try {
+      ergebnis = await arbeit();
+    } catch (e) {
+      ergebnis = false;
+      grund = String(e?.message || e || "");
+    }
+    if (ergebnis === null && !grund) {
+      if (this.stand === s) this.beenden();
+      return null;
+    }
+    if (typeof ergebnis === "string") grund = ergebnis;
+    const ok = ergebnis !== false && typeof ergebnis !== "string" && !grund;
+    const rest = 450 - (Date.now() - beginn); // „Wird gespeichert …“ kurz sichtbar lassen
+    if (rest > 0) await new Promise((fertig) => setTimeout(fertig, rest));
+    if (this.stand !== s) return ergebnis;
+    s.phase = ok ? "ok" : "fehler";
+    s.grund = ok ? "" : grund;
+    this.anwenden();
+    clearTimeout(this.uhr);
+    this.uhr = setTimeout(() => {
+      if (this.stand === s) this.beenden();
+    }, ok ? 2500 : 6000);
+    return ergebnis;
+  }
+
+  anwenden() {
+    const s = this.stand;
+    if (!s || !this.wurzel) return;
+    this.beobachter?.disconnect();
+    try {
+      for (const k of this.wurzel.querySelectorAll("button")) {
+        const merk = k._pebsSp ? k._pebsSp.merkmal : PebsSpeichern.merkmal(k);
+        if (merk === s.merkmal) this.zeigen(k, s);
+      }
+    } finally {
+      this.beobachter?.observe(this.wurzel, { childList: true, subtree: true });
+    }
+  }
+
+  zeigen(k, s) {
+    if (!k._pebsSp) {
+      k._pebsSp = { merkmal: s.merkmal, html: k.innerHTML, text: (k.textContent || "").trim(), phase: "" };
+      this.geaendert.add(k);
+    }
+    if (k._pebsSp.phase === s.phase) return;
+    k._pebsSp.phase = s.phase;
+    k.classList.remove("pebs-sp-laeuft", "pebs-sp-ok", "pebs-sp-fehler");
+    k.classList.add(`pebs-sp-${s.phase}`);
+    k.textContent = s.texte[s.phase];
+    if (s.phase === "laeuft") k.setAttribute("aria-busy", "true");
+    else k.removeAttribute("aria-busy");
+    // Liegt der Knopf nach dem Neuzeichnen in einem zugeklappten Bereich, steht der Stand an dessen Überschrift
+    let zu = null;
+    for (let el = k.parentElement; el && el !== this.wurzel; el = el.parentElement) {
+      if (el.tagName === "DETAILS" && !el.open) zu = el;
+    }
+    const ueberschrift = zu && zu.querySelector(":scope > summary");
+    k._pebsSpMarke?.remove();
+    k._pebsSpMarke = null;
+    if (ueberschrift) {
+      const m = document.createElement("span");
+      m.className = `pebs-sp-marke pebs-sp-${s.phase}`;
+      m.textContent = s.texte[s.phase];
+      ueberschrift.appendChild(m);
+      k._pebsSpMarke = m;
+    }
+    k._pebsSpGrund?.remove();
+    if (s.phase === "fehler" && s.grund) {
+      const g = document.createElement("span");
+      g.className = "pebs-sp-grund";
+      g.setAttribute("role", "alert");
+      g.textContent = s.grund;
+      if (k.parentElement) k.parentElement.appendChild(g); // unter die Knopfreihe, nicht zwischen die Knöpfe
+      else k.insertAdjacentElement("afterend", g);
+      k._pebsSpGrund = g;
+    }
+  }
+
+  beenden() {
+    clearTimeout(this.uhr);
+    this.stand = null;
+    this.beobachter?.disconnect();
+    for (const k of this.geaendert) {
+      k._pebsSpGrund?.remove();
+      k._pebsSpMarke?.remove();
+      if (k.isConnected && k._pebsSp) {
+        k.innerHTML = k._pebsSp.html;
+        k.classList.remove("pebs-sp-laeuft", "pebs-sp-ok", "pebs-sp-fehler");
+        k.removeAttribute("aria-busy");
+      }
+      delete k._pebsSp;
+      delete k._pebsSpGrund;
+      delete k._pebsSpMarke;
+    }
+    this.geaendert.clear();
+  }
+}
+PebsSpeichern.STIL = `
+  .pebs-sp-laeuft { pointer-events:none; cursor:progress; animation:pebs-sp-blinken .9s ease-in-out infinite; }
+  .pebs-sp-ok { background:var(--success-color, #43a047) !important; border-color:var(--success-color, #43a047) !important; color:#fff !important; }
+  .pebs-sp-fehler { background:var(--error-color, #db4437) !important; border-color:var(--error-color, #db4437) !important; color:#fff !important; }
+  .pebs-sp-marke { display:inline-block; margin-left:8px; padding:1px 8px; border-radius:10px; font-size:.78rem; font-weight:600; vertical-align:middle; }
+  .pebs-sp-grund { display:block; flex-basis:100%; margin-top:4px; color:var(--error-color, #db4437); font-size:.8rem; line-height:1.3; }
+  @keyframes pebs-sp-blinken { 50% { opacity:.35; } }
+  @media (prefers-reduced-motion: reduce) { .pebs-sp-laeuft { animation:none; opacity:.6; } }
+`;
+
 class KaufwuenscheKarte extends HTMLElement {
+  // Rückmeldung beim Speichern (Knopf blinkt, dann ✓ oder ✗)
+  get _sp() {
+    if (!this.__sp) this.__sp = new PebsSpeichern(this.shadowRoot);
+    return this.__sp;
+  }
+
   constructor() {
     super();
     this._daten = null;
@@ -473,6 +643,7 @@ class KaufwuenscheKarte extends HTMLElement {
       "Shops: grün sind bekannte Händler, gelb kommen nur mit Warnhinweis (abschaltbar), rote mit Fakeshop-Verdacht werden nie gezeigt. Ausgeschlossene Shops – anfangs eBay und Kleinanzeigen – tauchen nirgends auf, auch nicht in den Quellen.",
       "Meldungen aufs Handy (auf Wunsch auch per WhatsApp): neues gutes Angebot, angekündigtes Angebot, „jetzt kaufen“, Zielpreis erreicht, Angebotsstart und letzter Tag, „spätestens bis“ naht. Jede Meldung kommt nur einmal, Tippen öffnet den Wunsch.",
       "Fällt die Recherche länger als 36 Stunden aus, steht oben eine Warnung. Die Wünsche liegen nur in deinem Home Assistant; Gelöschtes bleibt 30 Tage im Papierkorb.",
+      "<b>Speichern</b> (Wunsch, gekauft, Einstellungen): Der Knopf blinkt „Wird gespeichert …“. Danach schließt sich das Fenster und unten steht kurz, was gespeichert ist – klappt es nicht, bleibt es offen, der Knopf zeigt rot „✗ Nicht gespeichert“ und der Grund steht im Fenster bzw. unten.",
     ]);
   }
 
@@ -837,7 +1008,7 @@ class KaufwuenscheKarte extends HTMLElement {
         if (w) this._formular(w);
         break;
       case "form-speichern":
-        this._formSpeichern();
+        this._sp.speichern(el, () => this._formSpeichern());
         break;
       case "abbrechen":
         this._dialogZu();
@@ -861,7 +1032,7 @@ class KaufwuenscheKarte extends HTMLElement {
         if (w) this._gekauftDialog(w);
         break;
       case "gekauft-speichern":
-        this._gekauftSpeichern();
+        this._sp.speichern(el, () => this._gekauftSpeichern());
         break;
       case "loeschen":
         if (w) this._loeschenDialog(w);
@@ -881,7 +1052,7 @@ class KaufwuenscheKarte extends HTMLElement {
         this._einstellungenDialog();
         break;
       case "einst-speichern":
-        this._einstellungenSpeichern();
+        this._sp.speichern(el, () => this._einstellungenSpeichern());
         break;
       case "test":
         this._testMeldung();
@@ -973,23 +1144,24 @@ class KaufwuenscheKarte extends HTMLElement {
       : "13 Ziffern unter dem Strichcode. Leer lassen geht auch – die Recherche trägt sie ein, wenn sie eindeutig ist.";
   }
 
+  // Ergebnis für die Rückmeldung am Knopf: true = gespeichert, false = nicht (Grund im Dialog bzw. als Meldung)
   async _formSpeichern() {
     const f = this.shadowRoot.querySelector(".huelle form");
-    if (!f) return;
+    if (!f) return null;
     const fehler = f.querySelector(".fehlertext");
     const titel = f.titel.value.trim();
     if (!titel) {
       fehler.textContent = "Bitte eine Bezeichnung eingeben.";
       fehler.hidden = false;
       f.titel.focus();
-      return;
+      return false;
     }
     const link = f.link.value.trim();
     if (link && !kwUrl(link)) {
       fehler.textContent = "Der Link muss mit http:// oder https:// beginnen.";
       fehler.hidden = false;
       f.link.focus();
-      return;
+      return false;
     }
     const wunsch = {
       titel, hersteller: f.hersteller.value, marke: f.marke.value, modell: f.modell.value, modellnummer: f.modellnummer.value,
@@ -1013,7 +1185,9 @@ class KaufwuenscheKarte extends HTMLElement {
         this._filter = "aktiv";
         this._hervorheben(r.wunsch.id);
       }
+      return true;
     }
+    return false;
   }
 
   _hervorheben(id) {
@@ -1041,10 +1215,11 @@ class KaufwuenscheKarte extends HTMLElement {
 
   async _gekauftSpeichern() {
     const f = this.shadowRoot.querySelector(".huelle form");
-    if (!f) return;
+    if (!f) return null;
     const id = this._dialog.wunsch;
     const r = await this._ausfuehren("kaufwuensche_aktion", { id, aktion: "gekauft", preis: f.preis.value === "" ? null : Number(f.preis.value), shop: f.shop.value, datum: f.datum.value, von: this._von() }, "Als gekauft markiert.");
     if (r) { this._dialogZu(); this._offen.delete(id); }
+    return !!r;
   }
 
   _loeschenDialog(w) {
@@ -1123,11 +1298,12 @@ class KaufwuenscheKarte extends HTMLElement {
   async _einstellungenSpeichern() {
     const e = this._einstellungenLesen();
     const mitToken = !!e.sofort_token;
-    if (!(await this._tokenVorab(e))) return;
+    if (!(await this._tokenVorab(e))) return false;
     const r = await this._ausfuehren("kaufwuensche_einstellungen", { einstellungen: e }, mitToken ? "Gespeichert – die Sofort-Recherche ist an." : "Einstellungen gespeichert.");
-    if (!r) return;
+    if (!r) return false;
     if (mitToken && r.sofort && !r.sofort.aktiv) this._toast("Token gespeichert – es fehlt noch die Adresse der geplanten Aufgabe.", true, 6000);
     this._dialogZu();
+    return true;
   }
 
   // Bei der Integration geht ein neuer Token vorab verschlüsselt raus – nie mit den Einstellungen.

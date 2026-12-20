@@ -309,6 +309,11 @@ class FakeHass:
     async def async_add_executor_job(self, funktion: Callable[..., Any], *args: Any) -> Any:
         return await asyncio.to_thread(funktion, *args)
 
+    def async_create_task(self, koroutine: Any, *_: Any, **__: Any) -> asyncio.Task[Any]:
+        aufgabe = asyncio.get_event_loop().create_task(koroutine)
+        self.aufgaben.append(aufgabe)
+        return aufgabe
+
     async def uhrzeit(self, stunde: int, minute: int) -> None:
         """Zeitplan auslösen, als wäre es jetzt stunde:minute."""
         UHR.stellen(UHR.now().replace(hour=stunde, minute=minute, second=0, microsecond=0))

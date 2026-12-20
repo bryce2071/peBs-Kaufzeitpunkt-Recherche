@@ -43,6 +43,7 @@ from . import logik, speicher
 from .const import (
     ANTHROPIC_VERSION,
     DATEI,
+    DOMAIN,
     MELDEN_ZEITLIMIT_S,
     OPT_LINK,
     OPT_PLAN,
@@ -421,6 +422,7 @@ class KaufwuenscheKern:
         jetzt = dt_util.now()
         wid = str(daten.get("id") or "")
         aktion = daten.get("aktion")
+        vorher = (logik._finden(self._daten, wid) or {}).get("status")
         ergebnis = logik._aktion(
             self._daten,
             wid,
@@ -436,7 +438,25 @@ class KaufwuenscheKern:
             await self._speichern()
             if str(aktion or "").lower() == "recherche":
                 ergebnis["sofort"] = self._sofort_planen([wid])
+            self._verbund_melden(logik.verbund_meldungen(logik._finden(self._daten, wid), vorher))
         return _kopie(ergebnis)
+
+    def _verbund_melden(self, meldungen: list[dict[str, Any]]) -> None:
+        """peBs-Verbund (ab 1.11.0): gekauft bzw. wieder aktiv an die Zentrale im peBs Assistenten – sie schließt
+        Aufgaben und Claude-Fragen, die über „Weitergeben“ aus dem Wunsch entstanden sind."""
+        if not meldungen or not self.hass.services.has_service("pebs_assistent", "verbund_status"):
+            return
+
+        async def melden() -> None:
+            for m in meldungen:
+                try:
+                    async with asyncio.timeout(30):
+                        await self.hass.services.async_call("pebs_assistent", "verbund_status",
+                                                            {"herkunft": DOMAIN, **m}, blocking=True)
+                except Exception as err:  # noqa: BLE001 – ohne Zentrale bleibt alles hier, wie es ist
+                    _LOGGER.debug("Kaufwünsche: Meldung an den peBs-Verbund fehlgeschlagen: %s", err)
+
+        self.hass.async_create_task(melden())
 
     async def _loeschen(self, daten: dict[str, Any]) -> dict[str, Any]:
         ergebnis = logik._loeschen(

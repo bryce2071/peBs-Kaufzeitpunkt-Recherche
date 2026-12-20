@@ -21,3 +21,14 @@
 - Von selbst rollt die Karte nur über `PebsPosition.zeigen(el)`: nur so weit, dass der Anfang zu sehen ist
   (`{ ganz: true }`: das ganze Element, wenn es passt) – kein `scrollIntoView` mit `block: "start"`/`"center"`, nie von
   selbst ganz nach oben. `{ oben: true }` nur für Sprünge aus einer anderen Karte (Link mit Parameter).
+
+## peBs-Verbund (ab 1.11.0)
+
+- Zentrale im peBs Assistenten (ab 1.69.0, Beschreibung dort in `docs/verbund.md`). Keine eigenen Einträge, kein
+  `verbund_suchen`. `logik.wg_schluessel` = `PebsWeitergeben.schluessel` der Karte (Quelle `VERBUND_QUELLE` =
+  `KW_HERKUNFT`), `logik.verbund_schluessel(w)`: Schlüssel aller Bereiche eines Wunsches wie in `_wg` der Karte
+  (`<id>:<Bereich>` aus `VERBUND_TEILE` und `<id>:angebot:<shop>|<preis>|<von>|<bis>` – `_js_text` bildet `${…}` aus
+  JavaScript nach). Ändern sich die ids in der Karte, hier mitziehen. `kern._aktion` meldet gekauft → erledigt und
+  aus „gekauft“ wieder aktiv → offen (`logik.verbund_meldungen`) an `pebs_assistent.verbund_status` – die Zentrale
+  hakt Aufgaben in peBs Familienaufgaben ab und legt Claude-Fragen ab. Erklärung in der Hilfe neben „Weitergeben“.
+  Tests: `test_gekauft_schliesst_aufgaben_im_verbund`, `test_verbund_schluessel_wie_in_der_karte`.

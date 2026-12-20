@@ -229,3 +229,18 @@ def test_parse_und_zeit() -> None:
     assert logik._parse("2026-11-23T09:00:00+01:00") == dt.datetime(2026, 11, 23, 8, 0, tzinfo=dt.UTC)
     assert logik._parse("kaputt") is None
     assert logik._eur(1234.5) == "1.234,50 €" and logik._tag("2026-11-23") == "Mo 23.11."
+
+
+def test_verbund_schluessel_wie_in_der_karte() -> None:
+    # gleicher Schlüssel wie PebsWeitergeben.schluessel (Wert aus dem peBs Assistenten)
+    assert logik.wg_schluessel("peBs Kontoauszüge", "hinweis:neu:777e94a5") == "w1hgpxyn"
+    # Angebote wie `${a.preis}` in JavaScript: ganze Zahlen ohne „.0“
+    w = {"id": "w1", "titel": "Muster", "status": "gekauft",
+         "recherche": {"angebote": [{"shop": "Musterladen", "preis": 199.0, "von": "2026-12-01"},
+                                    {"shop": "Beispielshop", "preis": 189.99}]}}
+    ids = [i for i, _ in logik.verbund_schluessel(w)]
+    assert "w1:angebot:Musterladen|199|2026-12-01|" in ids and "w1:angebot:Beispielshop|189.99||" in ids
+    assert len(logik.verbund_meldungen(w, "aktiv")) == len(ids)
+    assert logik.verbund_meldungen(w, "gekauft") == []
+    assert logik.verbund_meldungen({**w, "status": "pausiert"}, "aktiv") == []
+

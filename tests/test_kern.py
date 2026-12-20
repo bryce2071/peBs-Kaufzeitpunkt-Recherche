@@ -23,6 +23,7 @@ from conftest import (
 import ha_attrappe
 
 from custom_components import kaufwuensche
+from custom_components.kaufwuensche import logik
 from custom_components.kaufwuensche import kern as kern_modul
 
 
@@ -463,3 +464,34 @@ def test_version_aendert_sich_bei_jedem_speichern(hass: ha_attrappe.FakeHass) ->
         assert sensor(hass).attributes["version"] == vorher + 1 and sensor(hass).state == "1"
 
     asyncio.run(ablauf())
+
+
+def test_gekauft_schliesst_aufgaben_im_verbund(hass: ha_attrappe.FakeHass) -> None:
+    """peBs-Verbund (ab 1.11.0): gekauft bzw. wieder aktiv geht mit den Schlüsseln aus „Weitergeben“ an die Zentrale."""
+    async def ablauf() -> None:
+        await einrichten(hass)
+        gemeldet: list[dict] = []
+
+        async def verbund_status(call: ha_attrappe.ServiceCall) -> dict:
+            gemeldet.append(dict(call.data))
+            return {"ok": True}
+
+        hass.services.async_register("pebs_assistent", "verbund_status", verbund_status)
+        wid = (await dienst(hass, "speichern", wunsch={"titel": "Muster-Staubsauger"}))["wunsch"]["id"]
+        assert (await dienst(hass, "aktion", id=wid, aktion="gekauft", preis="99"))["ok"]
+        await asyncio.gather(*hass.aufgaben)
+        assert {m["status"] for m in gemeldet} == {"erledigt"} and len(gemeldet) == len(logik.VERBUND_TEILE)
+        m = next(x for x in gemeldet if x["id"] == f"{wid}:empfehlung")
+        assert m["herkunft"] == "kaufwuensche" and m["schluessel"] == logik.wg_schluessel(
+            "peBs Kaufwünsche", f"{wid}:empfehlung")
+        gemeldet.clear()
+        assert (await dienst(hass, "aktion", id=wid, aktion="aktiv"))["ok"]
+        await asyncio.gather(*hass.aufgaben)
+        assert gemeldet and {m["status"] for m in gemeldet} == {"offen"}
+        gemeldet.clear()
+        assert (await dienst(hass, "aktion", id=wid, aktion="pausieren"))["ok"]
+        await asyncio.gather(*hass.aufgaben)
+        assert gemeldet == []  # pausieren meldet nichts
+
+    asyncio.run(ablauf())
+

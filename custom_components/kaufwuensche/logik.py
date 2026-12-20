@@ -1085,3 +1085,64 @@ def entschluesseln(wert, schluessel):
         return bytes(a ^ b for a, b in zip(geheim, block, strict=False)).decode("ascii")
     except UnicodeDecodeError:
         return ""
+
+
+# ------------------------------------------------------------ peBs-Verbund (ab 1.11.0)
+# Zentrale im peBs Assistenten (ab 1.69.0, Beschreibung dort in docs/verbund.md). Aus einem Wunsch entstehen über
+# „Weitergeben“ (Als Aufgabe „bis … kaufen“, Claude fragen) Aufgaben und Fragen. Ist er gekauft, meldet die Integration
+# das der Zentrale mit den Schlüsseln seiner Bereiche – sie hakt die Aufgaben in peBs Familienaufgaben ab und legt
+# Claude-Fragen ab; „wieder aktiv“ öffnet sie wieder.
+
+VERBUND_QUELLE = "peBs Kaufwünsche"  # = KW_HERKUNFT in der Karte (Quelle in „Weitergeben“)
+VERBUND_TEILE = ("empfehlung", "preise", "saison", "wahrscheinlichkeit", "artikel")  # ids in der Karte (_wg)
+
+
+def wg_schluessel(quelle, eintrag_id):
+    """Schlüssel eines Eintrags wie PebsWeitergeben.schluessel in der Karte (FNV-1a über UTF-16, Basis 36)."""
+    h = 0x811C9DC5
+    roh = f"{quelle}|{eintrag_id}".encode("utf-16-le")
+    for i in range(0, len(roh), 2):
+        h ^= roh[i] | (roh[i + 1] << 8)
+        h = (h * 0x01000193) & 0xFFFFFFFF
+    ziffern = "0123456789abcdefghijklmnopqrstuvwxyz"
+    aus = ""
+    while True:
+        h, r = divmod(h, 36)
+        aus = ziffern[r] + aus
+        if not h:
+            return f"w{aus}"
+
+
+def _js_text(x):
+    """Wie `${x}` in JavaScript: ganze Zahlen ohne „.0“, None → „undefined“."""
+    if x is None:
+        return "undefined"
+    if isinstance(x, bool):
+        return "true" if x else "false"
+    if isinstance(x, float):
+        return str(int(x)) if x.is_integer() else repr(x)
+    return str(x)
+
+
+def verbund_schluessel(w):
+    """Schlüssel aus „Weitergeben“ aller Bereiche eines Wunsches (feste Bereiche und die Angebote der Recherche)."""
+    ids = [f"{w.get('id')}:{t}" for t in VERBUND_TEILE]
+    for a in ((w.get("recherche") or {}).get("angebote") or [])[:20]:
+        if isinstance(a, dict):
+            ids.append(f"{w.get('id')}:angebot:{_js_text(a.get('shop'))}|{_js_text(a.get('preis'))}|"
+                       f"{a.get('von') or ''}|{a.get('bis') or ''}")
+    return [(i, wg_schluessel(VERBUND_QUELLE, i)) for i in ids]
+
+
+def verbund_meldungen(w, status_vorher):
+    """Was der Zentrale zu melden ist (ohne herkunft): gekauft → erledigt, aus „gekauft“ wieder aktiv → offen."""
+    if not w or status_vorher == w.get("status"):
+        return []
+    if w.get("status") == "gekauft":
+        stand = "erledigt"
+    elif status_vorher == "gekauft" and w.get("status") == "aktiv":
+        stand = "offen"
+    else:
+        return []
+    titel = f"Kaufwunsch: {w.get('titel') or ''}"[:200]
+    return [{"id": i, "status": stand, "titel": titel, "schluessel": s} for i, s in verbund_schluessel(w)]

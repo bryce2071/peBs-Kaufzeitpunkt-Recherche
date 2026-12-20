@@ -7,7 +7,7 @@
  * Den API-Token der Sofort-Recherche schickt die Karte an die Integration nur verschlüsselt (Token XOR
  * Einmalschlüssel aus kaufwuensche.schluessel_vorbereiten), damit er nicht im Ereignisverlauf landet.
  */
-const KW_VERSION = "1.10.0";
+const KW_VERSION = "1.11.0";
 const KW_SENSOR = "sensor.kaufwuensche";
 const KW_HERKUNFT = "peBs Kaufwünsche";
 const MONATE = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
@@ -2703,6 +2703,7 @@ class KaufwuenscheKarte extends HTMLElement {
       "<b>Gekauft</b> mit Preis, Shop und Datum zeigt oben, wie viel du im Jahr gegenüber dem Durchschnittspreis gespart hast. <b>Pausieren</b> nimmt einen Wunsch aus der Recherche, <b>Fortsetzen</b> holt ihn zurück.",
       "Die Filter oben zeigen Aktiv, Jetzt kaufen, Mit Angebot, Pausiert, Gekauft und den Papierkorb.",
       "Unter der Empfehlung, der besten Kaufzeit, den Preisen, der Wahrscheinlichkeit, jedem Angebot und den Artikelangaben: <b>Kopieren</b>, <b>Teilen</b>, <b>Als Aufgabe</b> und <b>Claude fragen</b> – z. B. ein Angebot teilen oder als Aufgabe „bis … kaufen“ anlegen.",
+      "<b>Aufgaben und Fragen schließen sich mit (peBs-Verbund, neu in 1.11):</b> Markierst du einen Wunsch als <b>gekauft</b>, hakt peBs Familienaufgaben die Aufgaben ab, die du darunter mit „Als Aufgabe“ angelegt hast (z. B. „bis … kaufen“), und Claude-Fragen dazu werden abgelegt – über die Zentrale im peBs Assistenten. Holst du ihn wieder auf „aktiv“, gehen die Aufgaben wieder auf.",
     ]);
   }
 

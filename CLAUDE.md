@@ -1,5 +1,42 @@
 # Hinweise für Claude
 
+## Überblick
+
+Domain `kaufwuensche`, Karte `custom:kaufwuensche-karte`, Sensor `sensor.kaufwuensche`, Daten in
+`<config>/kaufwuensche/`.
+
+- Kaufwünsche mit Angeboten, Preisverlauf, günstigster Jahreszeit und Einschätzung der Shops.
+- Die Recherche macht eine geplante Claude-Aufgabe (`docs/recherche-vorlage.md`): `liste` mit `fuer_recherche` holen,
+  je Wunsch `recherche_speichern`. Sofort-Recherche über die Routine-Schnittstelle.
+- Meldungen bei passenden Angeboten; ausgeschlossene Shops und Shops mit „rot“ werden nie gezeigt.
+
+## Thema → Datei
+
+Zuerst hier nachsehen und nur die genannten Dateien öffnen. Pfade unter `custom_components/kaufwuensche/`; „Karte“ =
+`frontend/kaufwuensche-karte.js`. „Einstieg“ sind Klassen und Funktionen
+zum Suchen mit `grep`. Kommt eine Funktion dazu oder zieht sie um, Überblick und Tabelle mitpflegen.
+
+| Thema | Dateien | Einstieg |
+| --- | --- | --- |
+| Ablauf, Dienste, Zeitplan | `kern.py` | `KaufwuenscheKern`, `async_dienst`, `_morgens` |
+| Wunsch speichern, Aktionen, Papierkorb | `logik.py` | `_wunsch_speichern`, `_aktion`, `_wiederherstellen` |
+| Ergebnis der Recherche prüfen | `logik.py`, `kern.py` | `_recherche_sauber`, `_recherche_speichern` |
+| Shops filtern, Einschätzung | `logik.py` | `_ausgeschlossen`, `_sicherheit` |
+| Bestes Angebot, Preisverlauf | `logik.py` | `_bester`, `_verlauf_eintragen` |
+| Meldungen | `logik.py`, `kern.py` | `_meldungen`, `_tages_meldungen`, `_melden` |
+| Was Claude für die Recherche bekommt | `logik.py` | `_fuer_recherche` |
+| Regeln der Claude-Aufgabe | `docs/recherche-vorlage.md` |  |
+| Sofort-Recherche, Start-Schlüssel | `kern.py`, `logik.py`, `speicher.py` | `_sofort_status`, `_token_sauber`, `sofort_schreiben` |
+| peBs-Verbund | `logik.py`, `kern.py` | `verbund_meldungen`, `_verbund_melden` |
+| Sensor | `sensor.py` | `KaufwuenscheSensor` |
+| Einrichtung | `config_flow.py` | `_start_daten_aendern` |
+| Karte: Wunsch und Details | Karte | `_wunschHtml`, `_detailHtml`, `_angeboteHtml`, `_saisonHtml` |
+| Karte: Formular | Karte | `_formular`, `_formSpeichern` |
+
+Ändern sich Felder der Recherche, `_recherche_sauber`, Karte und `docs/recherche-vorlage.md` zusammen anpassen.
+
+Tests: `python -m pytest -q tests`.
+
 ## Versionsnummern und Releases
 
 - Jede Änderung an `custom_components/` bekommt eine neue Versionsnummer `x.y.z`: Fehlerbehebung → z, neue Funktion → y, große Umstellung → x.

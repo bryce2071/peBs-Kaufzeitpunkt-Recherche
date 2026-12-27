@@ -7,7 +7,7 @@
  * Den API-Token der Sofort-Recherche schickt die Karte an die Integration nur verschlüsselt (Token XOR
  * Einmalschlüssel aus kaufwuensche.schluessel_vorbereiten), damit er nicht im Ereignisverlauf landet.
  */
-const KW_VERSION = "1.12.0";
+const KW_VERSION = "1.13.0";
 const KW_SENSOR = "sensor.kaufwuensche";
 const KW_HERKUNFT = "peBs Kaufwünsche";
 const MONATE = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
@@ -2132,6 +2132,7 @@ class PebsWeitergeben {
           kontext: PebsWeitergeben.kuerzen([e.titel, e.text].filter(Boolean).join("\n\n"), 4000), text, wann,
           ...(stunden ? { stunden: Number(stunden) } : {}), pfad: `${window.location.pathname}${window.location.search}`.slice(0, 300),
           ...(f.auf ? { antwort_auf: f.auf } : {}), ...(e.erledigen ? { erledigen: e.erledigen } : {}),
+          ...(PebsWeitergeben.reiterVon(karte) ? { reiter: PebsWeitergeben.reiterVon(karte) } : {}),
         },
       });
       const a = (r && r.response) || {};
@@ -2145,6 +2146,77 @@ class PebsWeitergeben {
     } finally {
       el.disabled = false;
     }
+  }
+
+  // ---- Fragen an Claude zählen (orange Zahl am Eintrag, am Bereich und am Reiter)
+
+  static reiterVon(karte) {
+    try {
+      const r = karte && typeof karte.pebsReiter === "function" ? karte.pebsReiter() : "";
+      const t = String(r || "").trim();
+      return /^[^\s<>"'`\\/?#&]{1,40}$/.test(t) ? t : "";
+    } catch (x) {
+      return "";
+    }
+  }
+
+  static claudeWerte(karte) {
+    const h = karte && karte._hass;
+    const st = h && h.states && h.states[PebsWeitergeben.CLAUDE_SENSOR];
+    return (st && st.attributes) || {};
+  }
+
+  static claudeOffen(karte, ...eintraege) {
+    const s = PebsWeitergeben.claudeWerte(karte).claude_schluessel;
+    if (!s || typeof s !== "object") return 0;
+    return eintraege.flat(4).filter(Boolean).reduce((n, e) => {
+      const k = typeof e === "string" ? e : PebsWeitergeben.schluessel(e);
+      return n + (Number(s[k]) || 0);
+    }, 0);
+  }
+
+  static claudeAnzahl(karte, quelle, ...ids) {
+    return PebsWeitergeben.claudeOffen(karte, ids.flat(4).filter((id) => id !== undefined && id !== null && id !== "").map((id) => ({ id: String(id), quelle })));
+  }
+
+  static claudeJeReiter(karte, quelle, reiter = [], rest = reiter[0]) {
+    const r = PebsWeitergeben.claudeWerte(karte).claude_reiter;
+    const q = r && typeof r === "object" && r[quelle] && typeof r[quelle] === "object" ? r[quelle] : {};
+    const aus = {};
+    reiter.forEach((x) => { aus[x] = 0; });
+    Object.entries(q).forEach(([x, n]) => {
+      const ziel = Object.prototype.hasOwnProperty.call(aus, x) ? x : rest;
+      if (ziel !== undefined) aus[ziel] = (aus[ziel] || 0) + (Number(n) || 0);
+    });
+    return aus;
+  }
+
+  static claudeReiter(karte, quelle, reiter) {
+    const r = PebsWeitergeben.claudeWerte(karte).claude_reiter;
+    const q = r && typeof r === "object" ? r[quelle] : null;
+    if (!q || typeof q !== "object") return 0;
+    if (reiter === undefined || reiter === null) return Object.values(q).reduce((n, x) => n + (Number(x) || 0), 0);
+    return Number(q[String(reiter)]) || 0;
+  }
+
+  static claudeZahl(karte, n, opt = {}) {
+    const z = Number(n) || 0;
+    if (z <= 0) return "";
+    if (karte) PebsWeitergeben.binden(karte);
+    const titel = opt.titel || `${z === 1 ? "1 Frage" : `${z} Fragen`} an Claude – offen oder die Antwort noch nicht gesehen`;
+    return `<span class="pebs-claude-zahl" title="${PebsWeitergeben.esc(titel)}"><ha-icon icon="mdi:chat-question-outline"></ha-icon>${z > 99 ? "99+" : z}</span>`;
+  }
+
+  static claudeNeu(karte, hass) {
+    const st = hass && hass.states && hass.states[PebsWeitergeben.CLAUDE_SENSOR];
+    if (!karte || karte.__pebsClaudeObj === st) return false;
+    karte.__pebsClaudeObj = st;
+    const a = (st && st.attributes) || {};
+    const stand = JSON.stringify([a.claude_schluessel || null, a.claude_reiter || null]);
+    const erst = karte.__pebsClaudeStand === undefined;
+    if (karte.__pebsClaudeStand === stand) return false;
+    karte.__pebsClaudeStand = stand;
+    return !erst;
   }
 
   static zeitText(iso) {
@@ -2282,7 +2354,12 @@ PebsWeitergeben.liste = null;
 PebsWeitergeben.fragenCache = new Map(); // Herkunft → { zeit, liste, darf, sofort, naechster, laedt, karten, uhr }
 PebsWeitergeben.hinweise = new Map(); // Schlüssel → Hinweis nach dem Senden
 PebsWeitergeben.neuGezeigt = new Set(); // Antworten, die beim Zeigen neu waren (bleiben bis zum Neuladen markiert)
-PebsWeitergeben.STIL = `.pebs-wg { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:8px 0 2px; }
+PebsWeitergeben.CLAUDE_SENSOR = "sensor.pebs_assistent_in_arbeit"; // Zahlen der Fragen an Claude (Assistent ab 1.97.0)
+PebsWeitergeben.STIL = `.pebs-claude-zahl { display:inline-flex; align-items:center; justify-content:center; gap:2px; box-sizing:border-box;
+    min-width:20px; height:20px; padding:0 6px 0 4px; margin-inline-start:6px; border-radius:10px; font-size:12px; font-weight:600; line-height:1;
+    letter-spacing:0; vertical-align:middle; flex:none; white-space:nowrap; background:var(--accent-color, #ff9800); color:var(--text-accent-color, #fff); }
+  .pebs-claude-zahl ha-icon { --mdc-icon-size:13px; width:13px; height:13px; display:inline-flex; flex:none; margin:0; color:inherit; }
+  .pebs-wg { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:8px 0 2px; }
   .pebs-wg .pebs-wg-knopf.pebs-wg-knopf { all:unset; box-sizing:border-box; display:inline-flex; align-items:center; gap:5px; min-height:30px;
     padding:4px 12px; margin:0; border-radius:16px; border:1px solid var(--divider-color, #ddd); font:inherit; font-size:.85rem; line-height:1.2;
     white-space:nowrap; color:var(--primary-color, #03a9f4); background:transparent; cursor:pointer; -webkit-user-select:none; user-select:none; }
@@ -2373,8 +2450,10 @@ class KaufwuenscheKarte extends HTMLElement {
   }
 
   set hass(hass) {
+    const erst = !this._hass;
     this._hass = hass;
     if (!this.shadowRoot) this._aufbauen();
+    if (PebsWeitergeben.claudeNeu(this, hass) && !erst && this._daten) this._zeichnen();
     const s = hass.states[KW_SENSOR];
     const v = s ? s.attributes.version : null;
     if (this._daten === null && !this._laedt && !this._fehler) {
@@ -2742,6 +2821,7 @@ class KaufwuenscheKarte extends HTMLElement {
       "<b>Speichern</b> (Wunsch, gekauft, Einstellungen): Der Knopf blinkt „Wird gespeichert …“. Danach schließt sich das Fenster und unten steht kurz, was gespeichert ist – klappt es nicht, bleibt es offen, der Knopf zeigt rot „✗ Nicht gespeichert“ und der Grund steht im Fenster bzw. unten.",
       "<b>Markieren und kopieren:</b> Texte und Zahlen lange antippen (Handy, Tablet) oder mit der Maus ziehen bzw. doppelt klicken – dann wie gewohnt kopieren. Solange etwas markiert ist, aktualisiert sich die Karte nicht, damit die Markierung bleibt; danach holt sie es nach.",
       "<b>✕ zum Leeren:</b> Steht in einem Such- oder Eingabefeld etwas, zeigt es rechts ein ✕ – in Suchfeldern immer, in den anderen Feldern, während du darin schreibst (am Rechner auch beim Darüberfahren). Ein Tipp darauf leert das Feld; ein Suchfeld leert sich, ohne dass die Tastatur aufgeht. Strg+Z holt den Text gleich danach zurück. Datum und Uhrzeit haben kein ✕.",
+      "<b>Fragen an Claude als orange Zahl (neu in 1.13):</b> Hast du über „Claude fragen“ etwas gefragt, steht eine orange Zahl mit Sprechblase am Wunsch und am Knopf „Claude fragen“ – genauso links im Menü und oben am Tab. Sie zählt vom Absenden, bis du die Antwort gesehen hast (Wunsch aufklappen). Grau ist sie, wenn „Fragen an Claude“ im Balken über der Karte nicht mitzählt.",
       "<b>Zuletzt aktualisiert (neu in 1.12):</b> Beim ⟳ steht immer mit Datum und Uhrzeit, wann die Daten zuletzt geholt wurden. Drückst du darauf, dreht es sich, bis es fertig ist – danach steht dort die neue Zeit.",
       "<b>Neu recherchieren:</b> Drückst du „Neu recherchieren“, dreht sich das ⟳ und ein Lichtstreifen läuft über den Knopf, bis die neue Recherche angefordert ist. Danach steht dort kurz „Angefordert“ mit ✓ (grün) – klappt es nicht, „Nicht angefordert“ (rot).",
       "<b>Weitergeben und fragen:</b> In den Details eines Wunschs stehen unter der Empfehlung, der besten Kaufzeit, den Preisen, der Angebots-Wahrscheinlichkeit, jedem Angebot und den Artikelangaben <b>Kopieren</b>, <b>Teilen</b>, <b>Als Aufgabe</b> und <b>Claude fragen</b>. Kopiert und geteilt wird, was dort zu sehen ist; Teilen schickt es an eine App (in der Android-App von Home Assistant „Teilen mit …“, dort „Nur einmal“ wählen), Als Aufgabe öffnet das Formular von peBs Familienaufgaben vorausgefüllt (Tag #Einkaufen, danach steht dort „Als Aufgabe angelegt: …“ mit Link – auf jedem Gerät, erledigte mit „erledigt“ dahinter), Claude fragen schickt die Frage samt Text an den peBs Assistenten – die Antwort steht darunter (die Recherche selbst startest du weiter mit „Neu recherchieren“). Unter der letzten Antwort von Claude steht <b>Antworten</b> (neu in 1.10): Das Feld öffnet sich genau dort, und Claude sieht beim Antworten seine Antwort davor.",
@@ -2763,6 +2843,14 @@ class KaufwuenscheKarte extends HTMLElement {
   }
 
   // ------------------------------------------------------------ Wunsch
+  // ab 1.13.0: orange Zahl der Fragen an Claude am Wunsch – alle Abschnitte mit „Claude fragen“ (Schlüssel wie in _wg)
+  _cz(w) {
+    const a = this._angebote(w);
+    const ids = ["artikel", "empfehlung", "preise", "saison", "wahrscheinlichkeit",
+      ...[...a.aktuell, ...a.angekuendigt].map((x) => `angebot:${x.shop}|${x.preis}|${x.von || ""}|${x.bis || ""}`)].map((id) => `${w.id}:${id}`);
+    return PebsWeitergeben.claudeZahl(this, PebsWeitergeben.claudeAnzahl(this, KW_HERKUNFT, ids));
+  }
+
   // Weitergeben (Kopieren, Teilen, Als Aufgabe, Claude fragen) – Text aus der Anzeige des Bereichs
   _wg(w, id, titel, bereich = ".abschnitt", kompakt = false) {
     return PebsWeitergeben.knoepfe(this, { id: `${w.id}:${id}`, titel: `${w.titel}: ${titel}`, dom: bereich, quelle: KW_HERKUNFT, tags: ["Einkaufen"] }, { kompakt });
@@ -2822,7 +2910,7 @@ class KaufwuenscheKarte extends HTMLElement {
       <div class="w-kopf" role="button" tabindex="0" aria-expanded="${offen}" data-a="umschalten" data-id="${kwEsc(w.id)}">
         <div class="w-icon"><ha-icon icon="${KW_ICONS[kat] || "mdi:cart-outline"}"></ha-icon></div>
         <div class="w-haupt">
-          <div class="w-titel">${kwEsc(w.titel)}${(w.menge || 1) > 1 ? `<span class="menge">× ${w.menge}</span>` : ""}</div>
+          <div class="w-titel">${kwEsc(w.titel)}${this._cz(w)}${(w.menge || 1) > 1 ? `<span class="menge">× ${w.menge}</span>` : ""}</div>
           ${unter ? `<div class="w-unter">${kwEsc(unter)}</div>` : ""}
           <div class="w-zeile">${this._badge(w)}${hinweis}${neu}</div>
           ${preis}

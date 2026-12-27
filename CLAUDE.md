@@ -145,3 +145,13 @@ Tests: `python -m pytest -q tests`.
   Karte nicht mitzählt.
 - Hier: keine Reiter (nur Filter). `_cz(w)` zählt am Wunsch alle Abschnitte mit „Claude fragen“ (Schlüssel `<Wunsch>:artikel|empfehlung|preise|saison|wahrscheinlichkeit` und `<Wunsch>:angebot:<Shop>|<Preis>|<von>|<bis>` wie in `_wg`), `set hass` zeichnet bei `claudeNeu` neu. Neue Abschnitte mit `_wg` auch in `_cz` aufnehmen. Hilfe: Punkt in „Wichtig zu wissen“.
 - Neue Einträge mit „Claude fragen“ bekommen die Zahl ebenso, neue Bereiche die Summe ihrer Einträge.
+
+## Veröffentlichung: Lizenz, Haftungsausschluss, keine echten Daten
+
+Das Repo ist öffentlich. Seit 6.12.2026 gilt (so für alle peBs-Repos festgelegt):
+
+- Lizenz MIT (Datei `LICENSE`). Die README endet mit dem Abschnitt „Haftungsausschluss“ (privates Hobbyprojekt,
+  kostenlos und ohne Gewähr, Nutzung auf eigene Gefahr, darunter eine englische Zeile) – beim Überarbeiten der
+  README stehen lassen.
+- Tests, Beispiele und Kommentare nur mit erfundenen Namen und Orten (z. B. „Musterstadt“): keine echten Namen,
+  Adressen, Koordinaten, Kennzeichen, Vertrags- oder Versichertennummern, Zugangsdaten oder Messwerte.

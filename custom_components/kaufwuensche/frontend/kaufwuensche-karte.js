@@ -7,7 +7,7 @@
  * Den API-Token der Sofort-Recherche schickt die Karte an die Integration nur verschlüsselt (Token XOR
  * Einmalschlüssel aus kaufwuensche.schluessel_vorbereiten), damit er nicht im Ereignisverlauf landet.
  */
-const KW_VERSION = "1.11.1";
+const KW_VERSION = "1.12.0";
 const KW_SENSOR = "sensor.kaufwuensche";
 const KW_HERKUNFT = "peBs Kaufwünsche";
 const MONATE = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
@@ -907,6 +907,16 @@ PebsAktualisieren.STIL = `
     .pebs-ak-laeuft::after, .pebs-ak-laeuft.pebs-ak-rund, .pebs-ak-ok .pebs-ak-ikon, .pebs-ak-fehler { animation:none; }
   }
 `;
+
+// ------------------------------------------------------------------ Zeile „Zuletzt aktualisiert“ (gleich in allen peBs-Karten)
+// Steht neben jedem Aktualisieren-Knopf: immer mit Datum und Uhrzeit, z. B. „Zuletzt aktualisiert: 27.12.2026, 17:13 Uhr“.
+// zeit: ISO-Text, Millisekunden oder leer (dann „noch nie“). Reiner Text ohne HTML.
+const pebsStand = (zeit) => {
+  const d = new Date(typeof zeit === "string" ? zeit.trim().replace(/^(\d{4}-\d{2}-\d{2}) (?=\d)/, "$1T") : zeit || NaN);
+  if (Number.isNaN(d.getTime())) return "Zuletzt aktualisiert: noch nie";
+  const z = (n) => String(n).padStart(2, "0");
+  return `Zuletzt aktualisiert: ${z(d.getDate())}.${z(d.getMonth() + 1)}.${d.getFullYear()}, ${z(d.getHours())}:${z(d.getMinutes())} Uhr`;
+};
 // ------------------------------------------------------------------ Ende „Animierter Aktualisieren-Knopf“
 
 // ------------------------------------------------------------------ ✕ zum Leeren (gleich in allen peBs-Karten)
@@ -2732,6 +2742,7 @@ class KaufwuenscheKarte extends HTMLElement {
       "<b>Speichern</b> (Wunsch, gekauft, Einstellungen): Der Knopf blinkt „Wird gespeichert …“. Danach schließt sich das Fenster und unten steht kurz, was gespeichert ist – klappt es nicht, bleibt es offen, der Knopf zeigt rot „✗ Nicht gespeichert“ und der Grund steht im Fenster bzw. unten.",
       "<b>Markieren und kopieren:</b> Texte und Zahlen lange antippen (Handy, Tablet) oder mit der Maus ziehen bzw. doppelt klicken – dann wie gewohnt kopieren. Solange etwas markiert ist, aktualisiert sich die Karte nicht, damit die Markierung bleibt; danach holt sie es nach.",
       "<b>✕ zum Leeren:</b> Steht in einem Such- oder Eingabefeld etwas, zeigt es rechts ein ✕ – in Suchfeldern immer, in den anderen Feldern, während du darin schreibst (am Rechner auch beim Darüberfahren). Ein Tipp darauf leert das Feld; ein Suchfeld leert sich, ohne dass die Tastatur aufgeht. Strg+Z holt den Text gleich danach zurück. Datum und Uhrzeit haben kein ✕.",
+      "<b>Zuletzt aktualisiert (neu in 1.12):</b> Beim ⟳ steht immer mit Datum und Uhrzeit, wann die Daten zuletzt geholt wurden. Drückst du darauf, dreht es sich, bis es fertig ist – danach steht dort die neue Zeit.",
       "<b>Neu recherchieren:</b> Drückst du „Neu recherchieren“, dreht sich das ⟳ und ein Lichtstreifen läuft über den Knopf, bis die neue Recherche angefordert ist. Danach steht dort kurz „Angefordert“ mit ✓ (grün) – klappt es nicht, „Nicht angefordert“ (rot).",
       "<b>Weitergeben und fragen:</b> In den Details eines Wunschs stehen unter der Empfehlung, der besten Kaufzeit, den Preisen, der Angebots-Wahrscheinlichkeit, jedem Angebot und den Artikelangaben <b>Kopieren</b>, <b>Teilen</b>, <b>Als Aufgabe</b> und <b>Claude fragen</b>. Kopiert und geteilt wird, was dort zu sehen ist; Teilen schickt es an eine App (in der Android-App von Home Assistant „Teilen mit …“, dort „Nur einmal“ wählen), Als Aufgabe öffnet das Formular von peBs Familienaufgaben vorausgefüllt (Tag #Einkaufen, danach steht dort „Als Aufgabe angelegt: …“ mit Link – auf jedem Gerät, erledigte mit „erledigt“ dahinter), Claude fragen schickt die Frage samt Text an den peBs Assistenten – die Antwort steht darunter (die Recherche selbst startest du weiter mit „Neu recherchieren“). Unter der letzten Antwort von Claude steht <b>Antworten</b> (neu in 1.10): Das Feld öffnet sich genau dort, und Claude sieht beim Antworten seine Antwort davor.",
       "<b>Ansicht bleibt stehen (neu in 1.9):</b> Was du antippst, bleibt an seiner Stelle auf dem Bildschirm – auch wenn die Karte neu zeichnet oder kurz lädt. Verschwindet es (etwa weil es erledigt ist), rückt das Nächste an seinen Platz. Aufgeklapptes rollt nur so weit ins Bild, dass sein Anfang zu sehen ist – nie mehr von selbst ganz nach oben. Sobald du selbst rollst, hält die Karte nichts mehr fest.",
@@ -2863,7 +2874,7 @@ class KaufwuenscheKarte extends HTMLElement {
     if (w.zielpreis) ziel.push("Dein Zielpreis " + kwEur(w.zielpreis) + ((w.menge || 1) > 1 ? "/Stk" : ""));
     if (r.zielpreis_vorschlag && r.zielpreis_vorschlag !== w.zielpreis) ziel.push("Vorschlag " + kwEur(r.zielpreis_vorschlag));
     if (w.spaetestens) ziel.push("spätestens " + kwTag(w.spaetestens) + (kwTageBis(w.spaetestens, kwHeute()) < 0 ? " (vorbei)" : ""));
-    const stand = r.stand ? "Stand " + kwStand(r.stand) + (r.modus === "schnell" ? " (Preise und Angebote geprüft" + (r.voll_stand ? ", volle Recherche " + kwStand(r.voll_stand) : "") + ")" : "") : "";
+    const stand = r.stand ? pebsStand(r.stand) + (r.modus === "schnell" ? " (Preise und Angebote geprüft" + (r.voll_stand ? ", volle Recherche " + kwStand(r.voll_stand) : "") + ")" : "") : "";
     const titel = e.titel || { jetzt: "Jetzt kaufen", angebot: "Angebot abwarten", warten: "Warten", unklar: "Angaben prüfen" }[akt] || "";
     return `<div class="abschnitt"><div class="empf e-${kwEsc(akt)}">
       <div class="empf-kopf"><b>${kwEsc(titel)}</b></div>

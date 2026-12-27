@@ -155,3 +155,17 @@ Das Repo ist öffentlich. Seit 6.12.2026 gilt (so für alle peBs-Repos festgeleg
   README stehen lassen.
 - Tests, Beispiele und Kommentare nur mit erfundenen Namen und Orten (z. B. „Musterstadt“): keine echten Namen,
   Adressen, Koordinaten, Kennzeichen, Vertrags- oder Versichertennummern, Zugangsdaten oder Messwerte.
+
+## KI direkt in Home Assistant? (geprüft am 6.12.2026, vorerst nicht)
+
+- Frage des Nutzers: Könnte die Recherche statt als geplante Claude-Aufgabe („Kaufwünsche-Recherche“, 05:37 und
+  19:37 Uhr, dazu Sofort-Läufe) direkt in Home Assistant mit einer KI-Aufgabe (`ai_task.generate_data`) laufen?
+- Ergebnis: nur mit Abstrichen. Eine KI-Aufgabe ist ein einzelner Aufruf; Websuche gibt es dort nur über den Anbieter
+  (OpenAI bietet sie laut HA-Doku ausdrücklich auch für KI-Aufgaben mit festen Antwortfeldern an, bei Anthropic lässt
+  die Doku das offen). Die Claude-Aufgabe macht je Wunsch 10–20 Suchen und Seitenabrufe, liest die Aldi-/Lidl-Vorschau
+  und prüft die Shops – in einer KI-Aufgabe wird das flacher, erfundene Preise werden wahrscheinlicher. Sinnvoll wäre
+  höchstens: schnelle Prüfungen in Home Assistant, die volle Recherche weiter mit Claude.
+- Geschätzte Kosten mit OpenAI (Websuche 10 $ je 1.000 Suchen plus Suchinhalte zum Modellpreis, Stand 12/2026): eine
+  schnelle Prüfung etwa 5 Cent, eine volle Recherche knapp 20 Cent, je Wunsch etwa 2–3,50 $ im Monat.
+- Entscheidung des Nutzers (6.12.2026): vorerst nicht, er will keine separaten Zahlungen. Die Recherche bleibt die
+  geplante Claude-Aufgabe.

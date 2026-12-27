@@ -32,6 +32,7 @@ zum Suchen mit `grep`. Kommt eine Funktion dazu oder zieht sie um, Überblick un
 | Einrichtung | `config_flow.py` | `_start_daten_aendern` |
 | Karte: Wunsch und Details | Karte | `_wunschHtml`, `_detailHtml`, `_angeboteHtml`, `_saisonHtml` |
 | Karte: Formular | Karte | `_formular`, `_formSpeichern` |
+| ✕ zum Leeren in Eingabe- und Suchfeldern (gemeinsamer Baustein) | Karte | `PebsLeeren`, `PebsLeeren.anbinden` |
 
 Ändern sich Felder der Recherche, `_recherche_sauber`, Karte und `docs/recherche-vorlage.md` zusammen anpassen.
 
@@ -61,6 +62,25 @@ Tests: `python -m pytest -q tests`.
 - `PebsPosition` ab 1.11.1: fängt `wurzel.innerHTML = …` ab und hält die Höhe der Karte, bis die neue `ha-card` ihren
   Inhalt zeigt (Lit zeichnet erst im nächsten Microtask – vorher rollte die Seite beim Tippen ganz nach oben); beim
   Tippen gelten zuerst Elemente mit `data-…`/`id`, dann erst Klassen. Gleich in allen peBs-Karten (seit 24.12.2026).
+
+## ✕ zum Leeren (ab 1.7.0, gemeinsamer Baustein)
+
+- Wunsch des Nutzers (8.12.2026): in jedem Eingabe- und Suchfeld ein ✕ zum Löschen des Eingetippten. `PebsLeeren` in
+  `custom_components/kaufwuensche/frontend/kaufwuensche-karte.js` steht vor „Markieren und kopieren“ und ist in allen peBs-Karten mit Eingabefeldern gleich (am 8.12.2026 in
+  14 Repos eingebaut) – Änderungen in allen Karten mitziehen; für neue Karten unverändert aus einer bestehenden nehmen.
+  Eingebunden mit `PebsLeeren.anbinden(root)` direkt nach `new PebsMarkieren(root)`. Neue Felder brauchen nichts: Der Baustein kennzeichnet sie selbst (MutationObserver, Attribut `data-pebs-x`).
+- Verhalten: Steht etwas im Feld, zeigt es rechts ein ✕ – in Suchfeldern immer (`type="search"` oder „such“, „search“,
+  „filter“ in Name, Klasse, Platzhalter bzw. `data-*` → `data-pebs-x="suche"`), in anderen Feldern nur mit Fokus, am
+  Rechner auch beim Darüberfahren. Schmale Felder (unter 110 px, `data-pebs-x-eng`) bekommen ein kleineres ✕,
+  mehrzeilige eins oben rechts (links vom Rollbalken). Tipp aufs ✕: Feld leer, `input` sofort, `change` beim Verlassen
+  des Felds wie beim Tippen – oder sofort, wenn es nicht ausgewählt war; ein nicht ausgewähltes Suchfeld bekommt dabei
+  keinen Fokus (am Handy geht keine Tastatur auf). Strg+Z gleich danach holt den Text zurück.
+- Technik: Das ✕ ist ein Hintergrundbild im Feld (kein zusätzliches Element, das Layout bleibt); der Tipp in seinen
+  Bereich wird in der Capture-Phase der Wurzel abgefangen (`pointerdown`, `mousedown`, `click`). Felder ohne Platzhalter
+  bekommen `placeholder=" "`, damit `:placeholder-shown` „leer“ erkennt.
+- Ohne ✕ bleiben Datum und Uhrzeit, Haken, Schieber und Dateiauswahl, schreibgeschützte Felder und Felder mit
+  `data-pebs-x="aus"` – für Felder mit eigenem Knopf zum Leeren (hier keins).
+- Erklärt zugeklappt unter „Wichtig zu wissen“ (Punkt „✕ zum Leeren“).
 
 ## peBs-Verbund (ab 1.11.0)
 

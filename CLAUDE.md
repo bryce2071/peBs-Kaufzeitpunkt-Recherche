@@ -72,3 +72,17 @@ Tests: `python -m pytest -q tests`.
   aus „gekauft“ wieder aktiv → offen (`logik.verbund_meldungen`) an `pebs_assistent.verbund_status` – die Zentrale
   hakt Aufgaben in peBs Familienaufgaben ab und legt Claude-Fragen ab. Erklärung in der Hilfe neben „Weitergeben“.
   Tests: `test_gekauft_schliesst_aufgaben_im_verbund`, `test_verbund_schluessel_wie_in_der_karte`.
+
+## Dubletten (Regel für alle peBs-Integrationen, festgelegt am 27.12.2026)
+
+- Wunsch des Nutzers: Vor jedem automatischen Anlegen oder Übernehmen prüfen, ob es das schon gibt.
+  - Sicher doppelt: das neue Exemplar von selbst weg, das ältere bleibt mit allem, was daran hängt. Nur eine Meldung
+    „… war eine Dublette“ – keine Aufgabe, zählt nirgends mit –, mit „Zurückholen“, wo es geht.
+  - Unsicher: eine Frage „Ist das doppelt?“ mit Ja und Nein und beiden Dokumenten bzw. Einträgen direkt darunter
+    (nebeneinander, am Handy untereinander). Nur dann eine Aufgabe.
+  - Anderes Datum, anderer Betrag, andere Nummer oder eine andere Person im Haushalt: kein Doppel, keine Frage.
+- Dokumente (Paperless, Synology Drive) prüft und löscht nur peBs Assistent; hier geht es um die eigenen Einträge.
+  Vorbild: Repo peBs-Assistent, `dubletten_logik.py`, `dubletten.py`, in der Karte `_dublettenHtml` und
+  `_dubletteFrageHtml` (dort in der CLAUDE.md: „Dubletten ab“).
+- Diese Regel ist hier nur festgehalten. Was es in dieser Integration schon gegen Doppeltes gibt, steht oben; bei der
+  nächsten passenden Änderung angleichen. Verlangt eine Regel oben ausdrücklich ein OK vor dem Löschen, vorher fragen.

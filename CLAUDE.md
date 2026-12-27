@@ -49,6 +49,12 @@ Tests: `python -m pytest -q tests`.
 - Ohne neue Nummer gibt es kein Release, und der Marketplace in Home Assistant bietet kein Update an; die Action schlägt dann fehl. Tags und Releases nicht von Hand anlegen oder verschieben.
 - In Home Assistant installieren: warten, bis GitHub das Release in der Liste zeigt (`gh api repos/bryce2071/peBs-Kaufzeitpunkt-Recherche/releases --jq '.[0].tag_name'` ergibt `x.y.z`; das dauert manchmal einige Minuten, vorher sieht es der Marketplace nicht), dann im Marketplace `update_information` und `download` für dieses Repo, danach Home Assistant neu starten.
 
+## Erklärungen in der Karte
+
+- Jede neue oder geänderte Funktion auch in den zugeklappten Erklärungen der Karte beschreiben – „Wichtig zu wissen“ (`_hilfeAllgemein`) und „So funktioniert's“ über der Liste (`_hilfeListe`) –, damit man sie später nachlesen kann.
+- Auf jeder beteiligten Seite: Nutzt eine Funktion eine andere peBs-Integration (z. B. „Als Aufgabe“ → peBs Familienaufgaben), auch dort in deren Karte erklären.
+- Baustein `_hilfe(key, titel, punkte, nachsatz)`: `<details class="pebs-hilfe" data-hilfe="…">`, leere Punkte fallen weg; Aufgeklapptes bleibt beim Neuzeichnen offen (`_hilfeOffen`). Eingebaut am 7.12.2026 (1.3.0).
+
 ## Position halten (gemeinsamer Baustein)
 
 - `PebsPosition` steht vor den übrigen gemeinsamen Bausteinen und ist in allen peBs-Karten gleich (zuletzt aus peBs

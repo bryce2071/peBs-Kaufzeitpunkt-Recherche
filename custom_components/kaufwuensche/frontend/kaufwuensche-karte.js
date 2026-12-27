@@ -7,7 +7,7 @@
  * Den API-Token der Sofort-Recherche schickt die Karte an die Integration nur verschlüsselt (Token XOR
  * Einmalschlüssel aus kaufwuensche.schluessel_vorbereiten), damit er nicht im Ereignisverlauf landet.
  */
-const KW_VERSION = "1.13.0";
+const KW_VERSION = "1.13.1";
 const KW_SENSOR = "sensor.kaufwuensche";
 const KW_HERKUNFT = "peBs Kaufwünsche";
 const MONATE = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
@@ -960,6 +960,10 @@ class PebsLeeren {
     const an = (art, f) => wurzel.addEventListener(art, f, true);
     an("pointerdown", (e) => this.runter(e));
     an("mousedown", (e) => {
+      // Ohne frisches pointerdown hier prüfen: Am Handy schluckt der Griff zum Vergrößern niedriger Textfelder (unten rechts,
+      // für Finger größer) die Berührung, nur mousedown und click kommen an (seit 28.12.2026).
+      const t = this.treffer;
+      if (!t || t.el !== e.target || Date.now() - t.zeit > 2500) this.runter(e);
       if (this.treffer && this.treffer.el === e.target) e.preventDefault(); // Fokus und Einfügemarke bleiben, wo sie sind
     });
     an("click", (e) => this.klick(e));

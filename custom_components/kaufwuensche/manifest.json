@@ -4,11 +4,11 @@
   "codeowners": ["@bryce2071"],
   "config_flow": true,
   "dependencies": ["frontend", "http"],
-  "documentation": "https://github.com/bryce2071/peBs-Kaufzeitpunkt-Recherche",
+  "documentation": "https://github.com/bryce2071/peBs-ha-preis-kaufzeitpunkt-recherche",
   "integration_type": "service",
   "iot_class": "cloud_push",
-  "issue_tracker": "https://github.com/bryce2071/peBs-Kaufzeitpunkt-Recherche/issues",
+  "issue_tracker": "https://github.com/bryce2071/peBs-ha-preis-kaufzeitpunkt-recherche/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "1.13.2"
+  "version": "1.13.3"
 }

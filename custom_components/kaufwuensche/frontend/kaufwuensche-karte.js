@@ -7,7 +7,7 @@
  * Den API-Token der Sofort-Recherche schickt die Karte an die Integration nur verschlüsselt (Token XOR
  * Einmalschlüssel aus kaufwuensche.schluessel_vorbereiten), damit er nicht im Ereignisverlauf landet.
  */
-const KW_VERSION = "1.13.3";
+const KW_VERSION = "1.14.0";
 const KW_SENSOR = "sensor.kaufwuensche";
 const KW_HERKUNFT = "peBs Kaufwünsche";
 const MONATE = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
@@ -935,6 +935,57 @@ const pebsStand = (zeit) => {
   return `Zuletzt aktualisiert: ${z(d.getDate())}.${z(d.getMonth() + 1)}.${d.getFullYear()}, ${z(d.getHours())}:${z(d.getMinutes())} Uhr`;
 };
 // ------------------------------------------------------------------ Ende „Animierter Aktualisieren-Knopf“
+
+// ------------------------------------------------------------------ Auswahllisten von A bis Z (gleich in allen peBs-Karten)
+// Regel des Nutzers (30.12.2026): Auswahllisten sind alphabetisch von A bis Z sortiert – deutsch, Groß/klein egal, Umlaute
+// beim Grundbuchstaben, Zahlen nach ihrem Wert. Sortiert werden alle <datalist> (Vorschläge beim Tippen) und jedes
+// <select> mit dem Attribut data-pebs-az. Oben bleiben Einträge mit leerem Wert („alle“, „automatisch“, „bitte wählen“),
+// unten Einträge zum Neuanlegen (Wert beginnt mit „+“ oder „__“, oder ist „-“). Die Auswahl bleibt erhalten. Kein
+// data-pebs-az bekommen Listen mit eigener Reihenfolge: Zeiträume, Jahre, Sortierung, Zustand, Einheiten, Stufen.
+// Eine <datalist> mit eigener Reihenfolge bekommt data-pebs-az="aus".
+// Einbinden: PebsAz.anbinden(shadowRoot) – auch für Fenster mit eigener Wurzel; mehrfaches Anbinden schadet nicht.
+class PebsAz {
+  static vergleich(a, b) {
+    return String(a ?? "").localeCompare(String(b ?? ""), "de", { sensitivity: "base", numeric: true });
+  }
+
+  static ordnen(wurzel) {
+    for (const liste of wurzel.querySelectorAll("select[data-pebs-az], datalist")) {
+      if (liste.getAttribute("data-pebs-az") === "aus") continue;
+      const wahl = liste.tagName === "SELECT";
+      const vorher = wahl ? liste.value : null;
+      let bewegt = false;
+      for (const eltern of [liste, ...liste.querySelectorAll("optgroup")]) {
+        const alt = [...eltern.children].filter((o) => o.tagName === "OPTION");
+        if (alt.length < 2) continue;
+        const neu = alt.map((o, i) => {
+          const wert = o.hasAttribute("value") ? o.getAttribute("value") : o.textContent.trim();
+          const rang = !wahl ? 1 : wert === "" ? 0 : /^(\+|__)|^-$/.test(wert) ? 2 : 1;
+          return { o, i, rang, text: (wahl ? o.textContent : wert || o.textContent).trim() };
+        }).sort((a, b) => a.rang - b.rang || (a.rang === 1 ? PebsAz.vergleich(a.text, b.text) : 0) || a.i - b.i).map((x) => x.o);
+        if (neu.every((o, i) => o === alt[i])) continue;
+        const platz = alt.map((o) => { const p = document.createComment(""); eltern.replaceChild(p, o); return p; });
+        platz.forEach((p, i) => eltern.replaceChild(neu[i], p));
+        bewegt = true;
+      }
+      if (bewegt && wahl && liste.value !== vorher) liste.value = vorher;
+    }
+  }
+
+  static anbinden(wurzel) {
+    if (!wurzel || PebsAz.gebunden.has(wurzel) || typeof MutationObserver === "undefined") return;
+    PebsAz.gebunden.add(wurzel);
+    const beobachter = new MutationObserver(() => lauf());
+    const lauf = () => {
+      beobachter.disconnect(); // das eigene Umsortieren nicht wieder beobachten
+      try { PebsAz.ordnen(wurzel); } catch (_e) { /* eine Liste, die sich nicht sortieren lässt, bleibt, wie sie ist */ }
+      beobachter.observe(wurzel, { childList: true, subtree: true });
+    };
+    lauf();
+  }
+}
+PebsAz.gebunden = new WeakSet();
+// ------------------------------------------------------------------ Ende „Auswahllisten von A bis Z“
 
 // ------------------------------------------------------------------ ✕ zum Leeren (gleich in allen peBs-Karten)
 // Jedes Eingabe- und Suchfeld (Text, Zahl, Suche, E-Mail, Telefon, Passwort, mehrzeilig) zeigt rechts ein ✕, sobald etwas
@@ -2686,6 +2737,7 @@ class KaufwuenscheKarte extends HTMLElement {
     PebsPosition.anbinden(root);
     this._mk = new PebsMarkieren(root);
     PebsLeeren.anbinden(root); // ✕ zum Leeren in allen Eingabe- und Suchfeldern
+    PebsAz.anbinden(root); // Auswahllisten von A bis Z
     PebsAktualisieren.anbinden(root); // animierte Aktualisieren-Knöpfe
     root.innerHTML = `<style>${this._stil()}</style>
       <ha-card>
@@ -2841,6 +2893,7 @@ class KaufwuenscheKarte extends HTMLElement {
       "Fällt die Recherche länger als 36 Stunden aus, steht oben eine Warnung. Die Wünsche liegen nur in deinem Home Assistant; Gelöschtes bleibt 30 Tage im Papierkorb.",
       "<b>Speichern</b> (Wunsch, gekauft, Einstellungen): Der Knopf blinkt „Wird gespeichert …“. Danach schließt sich das Fenster und unten steht kurz, was gespeichert ist – klappt es nicht, bleibt es offen, der Knopf zeigt rot „✗ Nicht gespeichert“ und der Grund steht im Fenster bzw. unten.",
       "<b>Markieren und kopieren:</b> Texte und Zahlen lange antippen (Handy, Tablet) oder mit der Maus ziehen bzw. doppelt klicken – dann wie gewohnt kopieren. Solange etwas markiert ist, aktualisiert sich die Karte nicht, damit die Markierung bleibt; danach holt sie es nach.",
+      "<b>Auswahllisten von A bis Z (neu in 1.14):</b> Auswahllisten mit Namen – zum Beispiel Personen, Kategorien, Konten oder Gruppen – sind alphabetisch sortiert, ebenso die Vorschläge, die beim Tippen in einem Feld erscheinen. Umlaute stehen bei ihrem Grundbuchstaben (Ä bei A), Groß- und Kleinschreibung spielt keine Rolle. Einträge wie „alle“, „automatisch“ oder „bitte wählen“ bleiben oben, ein Eintrag zum Neuanlegen bleibt unten. Listen mit eigener Reihenfolge – Zeiträume, Jahre, Sortierung, Zustand, Einheiten – bleiben, wie sie sind.",
       "<b>✕ zum Leeren:</b> Steht in einem Such- oder Eingabefeld etwas, zeigt es rechts ein ✕ – in Suchfeldern immer, in den anderen Feldern, während du darin schreibst (am Rechner auch beim Darüberfahren). Ein Tipp darauf leert das Feld; ein Suchfeld leert sich, ohne dass die Tastatur aufgeht. Strg+Z holt den Text gleich danach zurück. Datum und Uhrzeit haben kein ✕.",
       "<b>Fragen an Claude als orange Zahl (neu in 1.13):</b> Hast du über „Claude fragen“ etwas gefragt, steht eine orange Zahl mit Sprechblase am Wunsch und am Knopf „Claude fragen“ – genauso links im Menü und oben am Tab. Sie zählt vom Absenden, bis du die Antwort gesehen hast (Wunsch aufklappen). Grau ist sie, wenn „Fragen an Claude“ im Balken über der Karte nicht mitzählt.",
       "<b>Zuletzt aktualisiert (neu in 1.12):</b> Beim ⟳ steht immer mit Datum und Uhrzeit, wann die Daten zuletzt geholt wurden. Drückst du darauf, dreht es sich, bis es fertig ist – danach steht dort die neue Zeit.",
@@ -3351,7 +3404,7 @@ class KaufwuenscheKarte extends HTMLElement {
       ${f("ean", "EAN / GTIN", x.ean, 'inputmode="numeric" maxlength="20" autocomplete="off"', this._eanHilfe(!!(w && w.ean_auto && w.ean)))}
       <div class="zwei">${f("menge", "Stückzahl", x.menge || 1, 'type="number" min="1" max="9999" step="1" inputmode="numeric"')}${f("zielpreis", "Zielpreis pro Stück (€)", x.zielpreis ?? "", 'type="number" min="0" step="0.01" inputmode="decimal" placeholder="optional"', "Ab diesem Preis kommt eine Meldung. Leer = es wird einer vorgeschlagen.")}</div>
       <div class="zwei">${f("spaetestens", "Spätestens bis", x.spaetestens || "", 'type="date"', "Optional – dann wird nicht länger gewartet.")}
-        <label class="f"><span>Warengruppe</span><select name="kategorie"><option value="">automatisch</option>${gruppen.map((g) => `<option ${x.kategorie === g ? "selected" : ""}>${kwEsc(g)}</option>`).join("")}</select></label></div>
+        <label class="f"><span>Warengruppe</span><select data-pebs-az name="kategorie"><option value="">automatisch</option>${gruppen.map((g) => `<option ${x.kategorie === g ? "selected" : ""}>${kwEsc(g)}</option>`).join("")}</select></label></div>
       <label class="check"><input type="checkbox" name="alternativen" ${x.alternativen ? "checked" : ""}><span>Auch vergleichbare Artikel zeigen <small>(z. B. Eigenmarken von Aldi oder Lidl)</small></span></label>
       ${f("link", "Link zum Produkt", x.link, 'type="url" maxlength="800" placeholder="optional" autocomplete="off"')}
       <label class="f"><span>Notiz</span><textarea name="notiz" rows="2" maxlength="1000">${kwEsc(x.notiz || "")}</textarea></label>

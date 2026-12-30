@@ -4,7 +4,7 @@ from __future__ import annotations
 
 DOMAIN = "kaufwuensche"
 NAME = "Kaufwünsche"
-VERSION = "1.13.3"
+VERSION = "1.14.0"
 
 # Daten: <config>/kaufwuensche/ (dieselben Dateien wie in der früheren Pyscript-Fassung)
 ORDNER = "kaufwuensche"

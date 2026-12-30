@@ -7,7 +7,7 @@
  * Den API-Token der Sofort-Recherche schickt die Karte an die Integration nur verschlüsselt (Token XOR
  * Einmalschlüssel aus kaufwuensche.schluessel_vorbereiten), damit er nicht im Ereignisverlauf landet.
  */
-const KW_VERSION = "1.14.0";
+const KW_VERSION = "1.15.0";
 const KW_SENSOR = "sensor.kaufwuensche";
 const KW_HERKUNFT = "peBs Kaufwünsche";
 const MONATE = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
@@ -2893,6 +2893,7 @@ class KaufwuenscheKarte extends HTMLElement {
       "Fällt die Recherche länger als 36 Stunden aus, steht oben eine Warnung. Die Wünsche liegen nur in deinem Home Assistant; Gelöschtes bleibt 30 Tage im Papierkorb.",
       "<b>Speichern</b> (Wunsch, gekauft, Einstellungen): Der Knopf blinkt „Wird gespeichert …“. Danach schließt sich das Fenster und unten steht kurz, was gespeichert ist – klappt es nicht, bleibt es offen, der Knopf zeigt rot „✗ Nicht gespeichert“ und der Grund steht im Fenster bzw. unten.",
       "<b>Markieren und kopieren:</b> Texte und Zahlen lange antippen (Handy, Tablet) oder mit der Maus ziehen bzw. doppelt klicken – dann wie gewohnt kopieren. Solange etwas markiert ist, aktualisiert sich die Karte nicht, damit die Markierung bleibt; danach holt sie es nach.",
+      "<b>Volle Breite (neu in 1.15):</b> Die Karte nutzt immer die ganze Breite des Fensters – am Handy, am Tablet und am Rechner. Sie ist nicht mehr auf eine feste Breite begrenzt und steht nicht mehr schmal in der Mitte.",
       "<b>Auswahllisten von A bis Z (neu in 1.14):</b> Auswahllisten mit Namen – zum Beispiel Personen, Kategorien, Konten oder Gruppen – sind alphabetisch sortiert, ebenso die Vorschläge, die beim Tippen in einem Feld erscheinen. Umlaute stehen bei ihrem Grundbuchstaben (Ä bei A), Groß- und Kleinschreibung spielt keine Rolle. Einträge wie „alle“, „automatisch“ oder „bitte wählen“ bleiben oben, ein Eintrag zum Neuanlegen bleibt unten. Listen mit eigener Reihenfolge – Zeiträume, Jahre, Sortierung, Zustand, Einheiten – bleiben, wie sie sind.",
       "<b>✕ zum Leeren:</b> Steht in einem Such- oder Eingabefeld etwas, zeigt es rechts ein ✕ – in Suchfeldern immer, in den anderen Feldern, während du darin schreibst (am Rechner auch beim Darüberfahren). Ein Tipp darauf leert das Feld; ein Suchfeld leert sich, ohne dass die Tastatur aufgeht. Strg+Z holt den Text gleich danach zurück. Datum und Uhrzeit haben kein ✕.",
       "<b>Fragen an Claude als orange Zahl (neu in 1.13):</b> Hast du über „Claude fragen“ etwas gefragt, steht eine orange Zahl mit Sprechblase am Wunsch und am Knopf „Claude fragen“ – genauso links im Menü und oben am Tab. Sie zählt vom Absenden, bis du die Antwort gesehen hast (Wunsch aufklappen). Grau ist sie, wenn „Fragen an Claude“ im Balken über der Karte nicht mitzählt.",
@@ -3634,7 +3635,7 @@ class KaufwuenscheKarte extends HTMLElement {
     return `
     :host { display: block; --kw-gruen: var(--success-color, #43a047); --kw-gelb: var(--warning-color, #fb8c00); --kw-rot: var(--error-color, #db4437); --kw-blau: var(--info-color, #039be5); --kw-rand: var(--divider-color, rgba(127,127,127,.25)); --kw-weich: var(--secondary-background-color, rgba(127,127,127,.08)); }
     ha-card { background: none; box-shadow: none; border: none; }
-    .rahmen { max-width: 920px; margin: 0 auto; padding: 12px 12px 80px; box-sizing: border-box; }
+    .rahmen { padding: 12px 12px 80px; box-sizing: border-box; }
     ha-icon { --mdc-icon-size: 18px; flex: none; }
     button { font: inherit; color: inherit; }
     a { color: var(--primary-color); text-decoration: none; }

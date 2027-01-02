@@ -7,7 +7,7 @@
  * Den API-Token der Sofort-Recherche schickt die Karte an die Integration nur verschlüsselt (Token XOR
  * Einmalschlüssel aus kaufwuensche.schluessel_vorbereiten), damit er nicht im Ereignisverlauf landet.
  */
-const KW_VERSION = "1.17.0";
+const KW_VERSION = "1.18.0";
 const KW_SENSOR = "sensor.kaufwuensche";
 const KW_HERKUNFT = "peBs Kaufwünsche";
 const MONATE = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
@@ -2748,6 +2748,12 @@ PebsWeitergeben.STIL = `.pebs-claude-zahl { display:inline-flex; align-items:cen
 // nach oben hinausgeschoben war. Am Aufbau der Karte ändert sich nichts: Pfeil und Zeile unten sind reine Gestaltung
 // (::after), der Tipp auf die Zeile unten wird an der Wurzel abgefangen; die Karte erfährt das Zuklappen wie gewohnt über
 // „toggle“. Ausnehmen: <details data-pebs-klapp="aus"> (z. B. Menüs, die nur wie ein Aufklapp-Bereich gebaut sind).
+// Bereiche mit eigenem Verfahren (die Karte merkt sich selbst, was offen ist, und zeichnet neu; ab 02.01.2027): In die Zeile
+// oben kommt ${PebsKlappen.kopf(offen)} – Doppelpfeil rechts, mit kopf(offen, true) steht davor „aufklappen“ bzw.
+// „zuklappen“, mit kopf(offen, false, true) sitzt der Pfeil oben (der aufgeklappte Inhalt steckt in derselben Zeile). Ans
+// Ende des offenen Bereichs kommt ${PebsKlappen.fuss(`data-aktion="…"`)} mit genau den data-Angaben der Zeile oben: eine
+// Zeile über die ganze Breite, die dasselbe auslöst; danach rollt die Zeile oben wieder ins Bild. Ein kleiner Knopf oder Link,
+// der darunter etwas aufklappt, bekommt ${PebsKlappen.kopfKlein(offen)}: kleiner Doppelpfeil hinter dem Text.
 // Einbinden: PebsKlappen.anbinden(shadowRoot) – auch für Fenster mit eigener Wurzel; mehrfaches Anbinden schadet nicht.
 class PebsKlappen {
   static anbinden(wurzel) {
@@ -2771,6 +2777,47 @@ class PebsKlappen {
     }
     if (typeof wurzel.addEventListener !== "function") return;
     wurzel.addEventListener("click", (e) => this.klick(e));
+    wurzel.addEventListener("click", (e) => this.fussKlick(e), true);
+    wurzel.addEventListener("keydown", (e) => {
+      if (e.defaultPrevented || (e.key !== "Enter" && e.key !== " ") || !e.target?.classList?.contains("pebs-klapp-fuss")) return;
+      e.preventDefault();
+      e.target.click();
+    });
+  }
+
+  // Angaben für die Zeile oben eines Bereichs mit eigenem Verfahren
+  static kopf(auf, wort = false, innen = false) {
+    return ` data-pebs-kopf="${auf ? "auf" : "zu"}"${wort ? " data-pebs-wort" : ""}${innen ? " data-pebs-innen" : ""}`;
+  }
+
+  // kleiner Doppelpfeil hinter einem Knopf oder Link, der darunter etwas aufklappt
+  static kopfKlein(auf) {
+    return ` data-pebs-auf="${auf ? "auf" : "zu"}"`;
+  }
+
+  // Zeile „Zuklappen“ unten; angaben = dieselben data-Angaben wie in der Zeile oben
+  static fuss(angaben, text = "Zuklappen") {
+    return `<div class="pebs-klapp-fuss" role="button" tabindex="0" ${angaben}>${text}</div>`;
+  }
+
+  // Tipp auf „Zuklappen“ unten: Die Karte klappt selbst zu (gleiche data-Angaben) – hier rollt nur die Zeile oben ins Bild
+  fussKlick(e) {
+    const f = e.target?.closest?.(".pebs-klapp-fuss");
+    if (!f || typeof requestAnimationFrame !== "function") return;
+    const daten = [...f.attributes].filter((a) => a.name.startsWith("data-") && !/^data-pebs-(kopf|auf|wort|innen|weiter)$/.test(a.name));
+    if (!daten.length) return;
+    const passt = (el) => daten.every((a) => el.getAttribute(a.name) === a.value);
+    const wahl = daten.map((a) => `[${a.name}]`).join("");
+    const zeigen = (rest) => {
+      const kopf = [...this.wurzel.querySelectorAll(`[data-pebs-kopf]${wahl}, [data-pebs-auf]${wahl}`)].find(passt);
+      if (kopf && (kopf.getAttribute("data-pebs-kopf") || kopf.getAttribute("data-pebs-auf")) === "zu") {
+        if (typeof PebsPosition !== "undefined" && PebsPosition.zeigen) return PebsPosition.zeigen(kopf);
+        const r = kopf.getBoundingClientRect();
+        const hoehe = window.innerHeight || document.documentElement.clientHeight;
+        if (r.top < 64 || r.top > hoehe - 40) kopf.scrollIntoView({ block: "center", behavior: "auto" });
+      } else if (rest) setTimeout(() => zeigen(rest - 1), 120);
+    };
+    requestAnimationFrame(() => requestAnimationFrame(() => zeigen(5)));
   }
 
   // Ein Klick, der den Bereich selbst trifft (nicht seinen Inhalt), und zwar in der Zeile ganz unten
@@ -2825,6 +2872,35 @@ class PebsKlappen {
         margin: 8px 0 0; padding: 10px 30px 10px 4px; border-top: 1px solid var(--divider-color, rgba(127, 127, 127, 0.3));
         color: var(--secondary-text-color, #727272); font-size: 13px; font-weight: 400; text-align: left; cursor: pointer;
         background: ${hoch} right 4px center / 22px 22px no-repeat; -webkit-tap-highlight-color: transparent; }
+      [data-pebs-kopf] { position: relative; box-sizing: border-box; cursor: pointer; padding-right: 34px !important;
+        -webkit-tap-highlight-color: transparent; }
+      [data-pebs-kopf][data-pebs-innen] { padding-right: 0 !important; }
+      [data-pebs-kopf]::after { content: ""; position: absolute; right: 6px; top: 50%; width: 22px; height: 22px; margin: -11px 0 0;
+        padding: 0; border: 0; transform: none; background: #8a8a8a; pointer-events: none;
+        -webkit-mask: ${runter} center / 22px 22px no-repeat; mask: ${runter} center / 22px 22px no-repeat; }
+      [data-pebs-kopf="auf"]::after { -webkit-mask-image: ${hoch}; mask-image: ${hoch}; }
+      [data-pebs-kopf][data-pebs-innen]::after { top: 10px; margin: 0; }
+      [data-pebs-kopf][data-pebs-wort] { padding-right: 112px !important; }
+      [data-pebs-kopf][data-pebs-wort]::before { content: "aufklappen"; position: absolute; right: 31px; top: 50%; height: 20px;
+        margin: -10px 0 0; line-height: 20px; font-size: 12px; font-weight: 600; color: var(--primary-color, #03a9f4);
+        white-space: nowrap; pointer-events: none; }
+      [data-pebs-kopf="auf"][data-pebs-wort]::before { content: "zuklappen"; }
+      [data-pebs-kopf][data-pebs-wort]::after { background: var(--primary-color, #03a9f4); }
+      [data-pebs-auf]::after { content: ""; display: inline-block; flex: none; width: 16px; height: 16px; margin: 0 -2px 0 4px; padding: 0;
+        border: 0; vertical-align: -3px; background: currentColor; -webkit-mask: ${runter} center / 16px 16px no-repeat;
+        mask: ${runter} center / 16px 16px no-repeat; }
+      [data-pebs-auf="auf"]::after { -webkit-mask-image: ${hoch}; mask-image: ${hoch}; }
+      :is(.kpi, .kachel)[data-pebs-auf] { position: relative; }
+      :is(.kpi, .kachel)[data-pebs-auf]::after { position: absolute; top: 7px; right: 8px; margin: 0; background: #8a8a8a; }
+      .pebs-klapp-fuss { display: block; box-sizing: border-box; width: 100%; margin: 8px 0 2px; padding: 8px 34px 8px 10px;
+        min-height: 36px; line-height: 20px; border: 0; border-radius: 8px; font-size: 13px; font-weight: 600; text-align: left;
+        color: var(--secondary-text-color, #727272); cursor: pointer; user-select: none; -webkit-user-select: none;
+        background: ${hoch} right 6px center / 22px 22px no-repeat rgba(127, 127, 127, 0.14);
+        -webkit-tap-highlight-color: transparent; }
+      @media (max-width: 480px) {
+        [data-pebs-kopf][data-pebs-wort] { padding-right: 34px !important; }
+        [data-pebs-kopf][data-pebs-wort]::before { display: none; }
+      }
     `;
   }
 }
@@ -3425,7 +3501,7 @@ class KaufwuenscheKarte extends HTMLElement {
     const so = this._sofort();
     return this._hilfe("allgemein", "Wichtig zu wissen", [
       "<b>Fragezeichen und Zahnrad (neu in 1.16):</b> Alle Erklärungen stehen jetzt hinter dem <b>Fragezeichen</b> rechts über der Karte – immer nur die zu dem, was gerade offen ist, und darunter „Allgemein“. Das <b>Zahnrad</b> daneben öffnet die Einstellungen; sie gehen jetzt direkt darunter auf statt in einem Fenster, dort stehen auch die Schalter „Im Menü mitzählen“. Nur die beiden Zeichen öffnen. Der Bereich geht direkt darunter auf (Erklärungen grün, Einstellungen blau umrandet) und lässt sich oben und unten über die Zeile mit dem Pfeil schließen.",
-      "<b>Auf- und Zuklappen (neu in 1.16):</b> Jede aufklappbare Zeile zeigt rechts einen Doppelpfeil und reagiert auf ganzer Breite. Ist sie offen, steht an ihrem Ende die Zeile „Zuklappen“; ein Tipp auf die offene Überschrift schließt sie ebenfalls. Neu in 1.16.1: Aufklappbare Zeilen sind hinterlegt (zugeklappt grau, offen hellgrün bzw. in den Einstellungen hellblau) und schmaler, in den Einstellungen gibt es keine Trennlinien und Leerräume mehr vor den Überschriften, und die Versionsnummer steht rechts in der Kopfzeile neben dem Pfeil.",
+      "<b>Auf- und Zuklappen (neu in 1.16):</b> Jede aufklappbare Zeile zeigt rechts einen Doppelpfeil und reagiert auf ganzer Breite. Ist sie offen, steht an ihrem Ende die Zeile „Zuklappen“; ein Tipp auf die offene Überschrift schließt sie ebenfalls. Neu in 1.16.1: Aufklappbare Zeilen sind hinterlegt (zugeklappt grau, offen hellgrün bzw. in den Einstellungen hellblau) und schmaler, in den Einstellungen gibt es keine Trennlinien und Leerräume mehr vor den Überschriften, und die Versionsnummer steht rechts in der Kopfzeile neben dem Pfeil. Neu in 1.18: Auch jeder Kaufwunsch hat rechts den Doppelpfeil und am Ende die Zeile „Zuklappen“.",
       "Du trägst ein, was du kaufen möchtest. Eine geplante Claude-Aufgabe recherchiert je Wunsch die beste Kaufzeit im Jahr, Preise inklusive Versand mit Einschätzung des Shops, wie wahrscheinlich ein Angebot ist und aktuelle oder sicher angekündigte Angebote – auch aus Prospekten wie Aldi und Lidl.",
       `${this._rechercheText()}. Neue Wünsche und geänderte Angaben werden voll recherchiert, sonst alle 7 Tage voll und dazwischen nur die Preise geprüft. Höchstens 6 volle Recherchen je Lauf.`,
       so.aktiv ? "Die Sofort-Recherche ist an: „Neu recherchieren“ und – wenn eingestellt – neue Wünsche starten die Aufgabe gleich, das Ergebnis steht nach etwa 10–15 Minuten da. Jeder Lauf zählt zum Claude-Kontingent."
@@ -3525,7 +3601,7 @@ class KaufwuenscheKarte extends HTMLElement {
       else if (w.recherche_angefordert === "voll") neu = `<span class="mini m-grau"><ha-icon icon="mdi:refresh"></ha-icon>wird neu recherchiert</span>`;
     }
     return `<div class="wunsch ${offen ? "offen" : ""} ${this._hervor === w.id ? "hervor" : ""} s-${kwEsc(this._aktion(w))}" data-id="${kwEsc(w.id)}">
-      <div class="w-kopf" role="button" tabindex="0" aria-expanded="${offen}" data-a="umschalten" data-id="${kwEsc(w.id)}">
+      <div class="w-kopf" role="button" tabindex="0" aria-expanded="${offen}" data-a="umschalten" data-id="${kwEsc(w.id)}"${PebsKlappen.kopf(offen)}>
         <div class="w-icon"><ha-icon icon="${KW_ICONS[kat] || "mdi:cart-outline"}"></ha-icon></div>
         <div class="w-haupt">
           <div class="w-titel">${kwEsc(w.titel)}${this._cz(w)}${(w.menge || 1) > 1 ? `<span class="menge">× ${w.menge}</span>` : ""}</div>
@@ -3533,9 +3609,8 @@ class KaufwuenscheKarte extends HTMLElement {
           <div class="w-zeile">${this._badge(w)}${hinweis}${neu}</div>
           ${preis}
         </div>
-        <ha-icon class="pfeil" icon="mdi:chevron-down"></ha-icon>
       </div>
-      ${offen ? this._detailHtml(w) : ""}
+      ${offen ? `${this._detailHtml(w)}${PebsKlappen.fuss(`data-a="umschalten" data-id="${kwEsc(w.id)}"`)}` : ""}
     </div>`;
   }
 
@@ -3647,8 +3722,8 @@ class KaufwuenscheKarte extends HTMLElement {
     const offen = this._ausgeblendetOffen.has(w.id);
     let fuss = "";
     if (ausg.length) {
-      fuss += `<button class="link-knopf" data-a="ausgeblendet" data-id="${kwEsc(w.id)}"><ha-icon icon="mdi:shield-alert-outline"></ha-icon>${ausg.length} unsichere${ausg.length === 1 ? "r Shop" : " Shops"} ausgeblendet<ha-icon icon="${offen ? "mdi:chevron-up" : "mdi:chevron-down"}"></ha-icon></button>`;
-      if (offen) fuss += `<ul class="ausg">${ausg.map((a) => `<li><b>${kwEsc(a.shop)}</b>: ${kwEsc(a.grund)}</li>`).join("")}</ul>`;
+      fuss += `<button class="link-knopf" data-a="ausgeblendet" data-id="${kwEsc(w.id)}"${PebsKlappen.kopfKlein(offen)}><ha-icon icon="mdi:shield-alert-outline"></ha-icon>${ausg.length} unsichere${ausg.length === 1 ? "r Shop" : " Shops"} ausgeblendet</button>`;
+      if (offen) fuss += `<ul class="ausg">${ausg.map((a) => `<li><b>${kwEsc(a.shop)}</b>: ${kwEsc(a.grund)}</li>`).join("")}</ul>${PebsKlappen.fuss(`data-a="ausgeblendet" data-id="${kwEsc(w.id)}"`)}`;
     }
     if (gelbAus) fuss += `<div class="basis">${gelbAus} Angebot${gelbAus === 1 ? "" : "e"} mit gelber Einschätzung ausgeblendet (Einstellungen).</div>`;
     const stand = r.preise_stand ? `<div class="basis">Preise geprüft ${kwEsc(kwStand(r.preise_stand))}${menge > 1 ? " · Summen für " + menge + " Stück" : ""} · Ampel: <span class="ampel a-gruen"></span> sicher <span class="ampel a-gelb"></span> mit Vorsicht</div>` : "";
@@ -4249,8 +4324,6 @@ class KaufwuenscheKarte extends HTMLElement {
     .w-zeile { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
     .w-preis { font-size: 14px; margin-top: 6px; color: var(--primary-text-color); }
     .w-preis .ok, .ok { color: var(--kw-gruen); }
-    .pfeil { color: var(--secondary-text-color); transition: transform .2s; margin-top: 8px; }
-    .offen .pfeil { transform: rotate(180deg); }
     .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; font-weight: 500; padding: 3px 9px 3px 7px; border-radius: 12px; white-space: nowrap; }
     .badge ha-icon { --mdc-icon-size: 15px; }
     .b-jetzt { background: var(--kw-gruen); color: #fff; }
